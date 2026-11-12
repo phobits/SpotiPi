@@ -396,6 +396,53 @@ def test_do_resume_never_playing_stays_snoozing(temp_status, monkeypatch, snooze
     assert resumed[0]["retry_in_s"] == snooze.RESUME_RETRY_SECONDS
 
 
+def test_do_resume_backs_off_after_max_retries(temp_status, monkeypatch, snooze_probes):
+    # Bounded hammering: the last allowed unconfirmed retry schedules a regular
+    # snooze_minutes wait and resets the counter for the next round.
+    monkeypatch.setattr(snooze.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(snooze, "set_volume", lambda *a, **k: True)
+    monkeypatch.setattr(snooze, "start_playback", lambda *a, **k: True)
+    _scripted_reads(monkeypatch, [STALE_PAUSED])
+
+    status = _snoozing_due(resume_retries=snooze.RESUME_MAX_RETRIES - 2)
+    snooze._write_status(status)
+    snooze._do_resume("tok", status)
+    after = snooze._read_status_from_disk()
+    assert after["resume_retries"] == snooze.RESUME_MAX_RETRIES - 1
+    assert after["resume_at"] == pytest.approx(time.time() + snooze.RESUME_RETRY_SECONDS, abs=2)
+
+    snooze._do_resume("tok", after)
+    after = snooze._read_status_from_disk()
+    assert after["state"] == "snoozing"
+    assert after["resume_retries"] == 0
+    assert after["resume_at"] == pytest.approx(time.time() + 9 * 60, abs=2)
+    resumed = [extra for state, extra in snooze_probes if state == "resumed"]
+    assert resumed[-1]["retry_in_s"] == 9 * 60
+
+
+def test_do_resume_confirmed_resets_retries(temp_status, monkeypatch):
+    monkeypatch.setattr(snooze.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(snooze, "set_volume", lambda *a, **k: True)
+    monkeypatch.setattr(snooze, "start_playback", lambda *a, **k: True)
+    _scripted_reads(monkeypatch, [PLAYING])
+    status = _snoozing_due(resume_retries=4)
+    snooze._write_status(status)
+    assert snooze._do_resume("tok", status) is True
+    assert snooze._read_status_from_disk()["resume_retries"] == 0
+
+
+def test_do_resume_without_device_ends_session(temp_status, monkeypatch, snooze_probes):
+    plays = []
+    monkeypatch.setattr(snooze, "start_playback", lambda *a, **k: plays.append(1) or True)
+    status = _snoozing_due(device_id=None)
+    snooze._write_status(status)
+    assert snooze._do_resume("tok", status) is False
+    assert plays == []
+    assert snooze.get_snooze_status() == {"active": False}
+    stopped = [extra for state, extra in snooze_probes if state == "session_stopped"]
+    assert stopped[0]["reason"] == "no_device"
+
+
 def test_do_resume_does_not_resurrect_stopped_session(temp_status, monkeypatch):
     monkeypatch.setattr(snooze.time, "sleep", lambda *_: None)
     monkeypatch.setattr(snooze, "set_volume", lambda *a, **k: True)

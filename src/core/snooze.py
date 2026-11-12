@@ -98,6 +98,11 @@ RESUME_PLAY_ATTEMPTS = 3
 RESUME_CONFIRM_READS = 5
 RESUME_CONFIRM_WAIT = 1.5
 RESUME_RETRY_SECONDS = 30
+# After this many unconfirmed resumes in a row, back off to a regular
+# snooze_minutes wait before the next round (bounds the /play hammering when
+# the API keeps reporting the speaker paused; the alarm still never gives up
+# inside the snooze window).
+RESUME_MAX_RETRIES = 10
 
 _STATUS_LOCK = Lock()
 _STATUS_CACHE: Optional[Dict[str, Any]] = None
@@ -581,6 +586,7 @@ def _set_state_armed(status: Dict[str, Any]) -> None:
     new_status = dict(status)
     new_status["state"] = "armed"
     new_status["resume_at"] = 0
+    new_status["resume_retries"] = 0
     _write_status(new_status)
 
 
@@ -631,26 +637,32 @@ def _do_resume(token: str, status: Dict[str, Any]) -> bool:
     volume = int(status.get("volume") or 50)
     shuffle = bool(status.get("shuffle", False))
 
+    if not device_id:
+        # Nothing to resume on, ever: end the session visibly instead of
+        # cycling through retries that can never play.
+        logger.warning("💤 Snooze resume impossible: no device_id in session - ending it")
+        stop_snooze_session("no_device")
+        return False
+
     started = False
     confirmed = False
     attempts = 0
-    if device_id:
-        while attempts < RESUME_PLAY_ATTEMPTS and not confirmed:
-            attempts += 1
-            try:
-                set_volume(token, volume, device_id)  # override the mute before play
-            except Exception as exc:
-                logger.debug("💤 Snooze resume: pre-volume set failed: %s", exc)
-            try:
-                started = bool(start_playback(token, device_id, playlist_uri, volume_percent=volume, shuffle=shuffle))
-            except Exception as exc:
-                started = False
-                logger.warning("💤 Snooze resume failed: %s", exc)
-            if not started:
-                # play_with_retry already retried and tried the fallback device;
-                # leave further attempts to the snoozing retry.
-                break
-            confirmed = _confirm_resume_playing(token, device_id, device_name, playlist_uri)
+    while attempts < RESUME_PLAY_ATTEMPTS and not confirmed:
+        attempts += 1
+        try:
+            set_volume(token, volume, device_id)  # override the mute before play
+        except Exception as exc:
+            logger.debug("💤 Snooze resume: pre-volume set failed: %s", exc)
+        try:
+            started = bool(start_playback(token, device_id, playlist_uri, volume_percent=volume, shuffle=shuffle))
+        except Exception as exc:
+            started = False
+            logger.warning("💤 Snooze resume failed: %s", exc)
+        if not started:
+            # play_with_retry already retried and tried the fallback device;
+            # leave further attempts to the snoozing retry.
+            break
+        confirmed = _confirm_resume_playing(token, device_id, device_name, playlist_uri)
 
     # The user may have stopped the session while we were resuming: don't
     # resurrect it with the write below.
@@ -659,13 +671,22 @@ def _do_resume(token: str, status: Dict[str, Any]) -> bool:
         return False
 
     new_status = dict(status)
+    retry_in_s: Optional[int] = None
     if confirmed:
         new_status["state"] = "armed"
         new_status["resume_at"] = 0
+        new_status["resume_retries"] = 0
         new_status["snooze_count"] = int(status.get("snooze_count", 0)) + 1
     else:
+        retries = int(status.get("resume_retries", 0) or 0) + 1
+        if retries >= RESUME_MAX_RETRIES:
+            retry_in_s = int(status.get("snooze_minutes", 9) or 9) * 60
+            retries = 0
+        else:
+            retry_in_s = RESUME_RETRY_SECONDS
         new_status["state"] = "snoozing"
-        new_status["resume_at"] = time.time() + RESUME_RETRY_SECONDS
+        new_status["resume_at"] = time.time() + retry_in_s
+        new_status["resume_retries"] = retries
     _write_status(new_status)
     resume_at = status.get("resume_at") or 0
     log_snooze_probe("resumed", {
@@ -674,7 +695,7 @@ def _do_resume(token: str, status: Dict[str, Any]) -> bool:
         "confirmed": confirmed,
         "attempts": attempts,
         "snooze_count": int(new_status.get("snooze_count", 0)),
-        "retry_in_s": None if confirmed else RESUME_RETRY_SECONDS,
+        "retry_in_s": retry_in_s,
         "late_s": round(time.time() - resume_at, 1) if resume_at else None,
     })
 
@@ -683,6 +704,6 @@ def _do_resume(token: str, status: Dict[str, Any]) -> bool:
     else:
         logger.warning(
             "💤 Snooze resume not confirmed playing (device=%s, attempts=%d) - retrying in %ds",
-            status.get("device_name"), attempts, RESUME_RETRY_SECONDS,
+            status.get("device_name"), attempts, retry_in_s,
         )
     return confirmed

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.14] - 2026-11-12
+
+### 🐛 Fixed
+- **Snooze resume retries are bounded.** After 10 unconfirmed resumes in a row (about 5 minutes of 30 s retries) the snooze backs off to a regular snooze period before the next round instead of re-sending `/play` every 30 s until the window ends. The alarm still never gives up inside the snooze window.
+- **A snooze session without a device ends cleanly** (`session_stopped` reason `no_device`) instead of cycling through retries that can never play.
+
 ## [1.12.13] - 2026-11-12
 
 ### 🐛 Fixed
