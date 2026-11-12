@@ -279,6 +279,7 @@ def test_do_resume_full_volume_and_rearm(temp_status, monkeypatch):
 
     monkeypatch.setattr(snooze, "set_volume", fake_set_volume)
     monkeypatch.setattr(snooze, "start_playback", fake_start)
+    monkeypatch.setattr(snooze, "get_current_playback", lambda token: PLAYING)
     status = {
         "active": True, "state": "snoozing", "window_end": time.time() + 3600,
         "resume_at": time.time() - 1, "device_id": "dev1",
@@ -286,7 +287,7 @@ def test_do_resume_full_volume_and_rearm(temp_status, monkeypatch):
         "snooze_minutes": 9, "snooze_count": 1,
     }
     snooze._write_status(status)
-    snooze._do_resume("tok", status)
+    assert snooze._do_resume("tok", status) is True
 
     # Resume must override the mute (raise volume) BEFORE starting playback,
     # and use the full alarm volume (no fade-in).
@@ -312,14 +313,104 @@ def test_do_resume_overrides_mute_even_if_start_fails(temp_status, monkeypatch):
         "snooze_minutes": 9, "snooze_count": 0,
     }
     snooze._write_status(status)
-    snooze._do_resume("tok", status)
+    assert snooze._do_resume("tok", status) is False
 
-    # Volume is raised even when playback fails to start, and the session
-    # re-arms (anti-stuck) so the next poll retries instead of hanging snoozing.
+    # Volume is raised even when playback fails to start. The session stays
+    # snoozing with a short retry: re-arming it let the armed monitor read the
+    # silence as a snooze press and snooze another full 9 minutes (issue #6).
     assert volume_calls == [("tok", 20, "dev1")]
-    after = snooze.get_snooze_status()
-    assert after["state"] == "armed"
+    after = snooze._read_status_from_disk()
+    assert after["state"] == "snoozing"
+    assert after["snooze_count"] == 0
+    assert after["resume_at"] == pytest.approx(time.time() + snooze.RESUME_RETRY_SECONDS, abs=2)
+
+
+# A paused player still on the alarm context at the old position: what
+# /me/player reports after the snooze pause, and what start_playback's own
+# verification wrongly accepts (progress_ms > 0).
+STALE_PAUSED = {"is_playing": False, "progress_ms": 81234,
+                "device": {"id": "dev1", "volume_percent": 20}, "context": {"uri": "spotify:playlist:p"}}
+PLAYING = {"is_playing": True, "progress_ms": 1200,
+           "device": {"id": "dev1", "volume_percent": 20}, "context": {"uri": "spotify:playlist:p"}}
+
+
+def _snoozing_due(**overrides):
+    base = {
+        "active": True, "state": "snoozing", "window_end": time.time() + 3600,
+        "resume_at": time.time() - 1, "device_id": "dev1", "device_name": "Forte",
+        "playlist_uri": "spotify:playlist:p", "volume": 20, "shuffle": False,
+        "snooze_minutes": 9, "snooze_count": 0,
+    }
+    base.update(overrides)
+    return base
+
+
+def _scripted_reads(monkeypatch, reads):
+    calls = {"reads": 0}
+
+    def fake(token):
+        i = calls["reads"]
+        calls["reads"] += 1
+        return reads[i] if i < len(reads) else reads[-1]
+
+    monkeypatch.setattr(snooze, "get_current_playback", fake)
+    return calls
+
+
+def test_do_resume_retries_play_when_not_confirmed(temp_status, monkeypatch, snooze_probes):
+    # start_playback claims success, but the player stays paused for the whole
+    # first confirmation window; the second /play gets it going.
+    monkeypatch.setattr(snooze.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(snooze, "set_volume", lambda *a, **k: True)
+    plays = []
+    monkeypatch.setattr(snooze, "start_playback", lambda *a, **k: plays.append(1) or True)
+    _scripted_reads(monkeypatch, [STALE_PAUSED] * snooze.RESUME_CONFIRM_READS + [PLAYING])
+    status = _snoozing_due()
+    snooze._write_status(status)
+
+    assert snooze._do_resume("tok", status) is True
+    assert len(plays) == 2
+    after = snooze._read_status_from_disk()
+    assert after["state"] == "armed" and after["snooze_count"] == 1
+    resumed = [extra for state, extra in snooze_probes if state == "resumed"]
+    assert resumed[0]["confirmed"] is True and resumed[0]["attempts"] == 2
+
+
+def test_do_resume_never_playing_stays_snoozing(temp_status, monkeypatch, snooze_probes):
+    monkeypatch.setattr(snooze.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(snooze, "set_volume", lambda *a, **k: True)
+    plays = []
+    monkeypatch.setattr(snooze, "start_playback", lambda *a, **k: plays.append(1) or True)
+    _scripted_reads(monkeypatch, [STALE_PAUSED])
+    status = _snoozing_due(snooze_count=1)
+    snooze._write_status(status)
+
+    assert snooze._do_resume("tok", status) is False
+    assert len(plays) == snooze.RESUME_PLAY_ATTEMPTS
+    after = snooze._read_status_from_disk()
+    assert after["state"] == "snoozing"
     assert after["snooze_count"] == 1
+    assert after["resume_at"] == pytest.approx(time.time() + snooze.RESUME_RETRY_SECONDS, abs=2)
+    resumed = [extra for state, extra in snooze_probes if state == "resumed"]
+    assert resumed[0]["started"] is True and resumed[0]["confirmed"] is False
+    assert resumed[0]["retry_in_s"] == snooze.RESUME_RETRY_SECONDS
+
+
+def test_do_resume_does_not_resurrect_stopped_session(temp_status, monkeypatch):
+    monkeypatch.setattr(snooze.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(snooze, "set_volume", lambda *a, **k: True)
+
+    def start_then_user_stops(*a, **k):
+        snooze.stop_snooze_session("user")
+        return True
+
+    monkeypatch.setattr(snooze, "start_playback", start_then_user_stops)
+    _scripted_reads(monkeypatch, [PLAYING])
+    status = _snoozing_due()
+    snooze._write_status(status)
+
+    assert snooze._do_resume("tok", status) is False
+    assert snooze.get_snooze_status() == {"active": False}
 
 
 def test_maybe_resume_monitor(temp_status, monkeypatch):
@@ -440,10 +531,33 @@ def test_monitor_resumes_when_due(temp_status, monkeypatch):
         "playlist_uri": "spotify:playlist:p", "volume": 20, "shuffle": False,
         "snooze_minutes": 9, "snooze_count": 0,
     }
-    # First iteration is due to resume; subsequent reads end the session.
-    writes = _drive_monitor(monkeypatch, temp_status, initial, [None])
+    # First iteration is due to resume (poll + confirming read); subsequent
+    # reads end the session.
+    writes = _drive_monitor(monkeypatch, temp_status, initial, [None, PLAYING])
     rearmed = [w for w in writes if w.get("state") == "armed" and w.get("snooze_count") == 1]
     assert len(rearmed) == 1
+
+
+def test_monitor_silent_resume_does_not_resnooze(temp_status, monkeypatch):
+    # Issue #6 (2026-11-12): resume "started" but the speaker stayed paused.
+    # The monitor must not take that silence for a snooze press and snooze
+    # another 9 minutes; it keeps retrying on the short resume cadence.
+    initial = _snoozing_due()
+    reads = 1 + snooze.RESUME_PLAY_ATTEMPTS * snooze.RESUME_CONFIRM_READS + 4
+    writes = _drive_monitor(monkeypatch, temp_status, initial, [None] + [STALE_PAUSED] * (reads - 1))
+    assert not any(w.get("state") == "armed" for w in writes)
+    snoozing = [w for w in writes if w.get("state") == "snoozing"]
+    assert snoozing
+    assert all(w["resume_at"] < time.time() + 60 for w in snoozing)
+
+
+def test_monitor_late_start_after_unconfirmed_resume_rearms(temp_status, monkeypatch):
+    # The resume could not be confirmed, but the speaker starts a little later:
+    # the snoozing branch sees our alarm playing and re-arms.
+    initial = _snoozing_due()
+    script = [None] + [STALE_PAUSED] * (snooze.RESUME_PLAY_ATTEMPTS * snooze.RESUME_CONFIRM_READS) + [PLAYING]
+    writes = _drive_monitor(monkeypatch, temp_status, initial, script)
+    assert [w.get("state") for w in writes if w.get("active")] == ["snoozing", "armed"]
 
 
 def test_monitor_dismisses_on_takeover(temp_status, monkeypatch):
@@ -585,12 +699,13 @@ def test_probe_trigger_snooze_reports_source_and_pause(temp_status, monkeypatch,
 
 def test_probe_monitor_polls_and_resume(temp_status, monkeypatch, snooze_probes):
     initial = _armed_initial(state="snoozing", resume_at=time.time() - 1)
-    _drive_monitor(monkeypatch, temp_status, initial, [None])
+    _drive_monitor(monkeypatch, temp_status, initial, [None, PLAYING])
     states = [state for state, _ in snooze_probes]
     assert states[0] == "snoozing_poll"
     resumed = [extra for state, extra in snooze_probes if state == "resumed"]
     assert len(resumed) == 1
     assert resumed[0]["started"] is True and resumed[0]["snooze_count"] == 1
+    assert resumed[0]["confirmed"] is True
     assert resumed[0]["late_s"] >= 0
     assert "armed_poll" in states
 

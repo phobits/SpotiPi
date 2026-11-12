@@ -22,7 +22,8 @@ machine:
 
 When silence is detected the monitor actively pauses playback (so the Pi does
 not churn silently through the playlist for the whole snooze window) and resumes
-at full volume when ``resume_at`` is reached.
+at full volume when ``resume_at`` is reached. A resume only re-arms once a read
+confirms the alarm playing; otherwise it stays snoozing and retries shortly.
 
 The session is *context-aware*: a pause/mute only counts as snooze while the
 alarm's own playlist is the active context on the alarm device. If the user
@@ -84,6 +85,19 @@ MUTE_THRESHOLD = 3
 # Poll cadence (seconds)
 ARMED_INTERVAL = 30 if LOW_POWER_MODE else 15
 SNOOZING_INTERVAL = 30
+
+# Resume confirmation. start_playback's own verification accepts a paused
+# player with progress_ms > 0 — after the snooze pause that is exactly the
+# stale state of our own context, so it reports success even when the speaker
+# never starts (seen on ~1/3 of resumes, issue #6). A resume therefore only
+# counts once a read shows is_playing on the alarm device. An unconfirmed
+# resume stays "snoozing" and is retried after RESUME_RETRY_SECONDS — re-arming
+# it instead let the armed monitor read the silence as a snooze press and
+# silently snooze another full snooze_minutes.
+RESUME_PLAY_ATTEMPTS = 3
+RESUME_CONFIRM_READS = 5
+RESUME_CONFIRM_WAIT = 1.5
+RESUME_RETRY_SECONDS = 30
 
 _STATUS_LOCK = Lock()
 _STATUS_CACHE: Optional[Dict[str, Any]] = None
@@ -570,45 +584,105 @@ def _set_state_armed(status: Dict[str, Any]) -> None:
     _write_status(new_status)
 
 
-def _do_resume(token: str, status: Dict[str, Any]) -> None:
-    """Resume alarm playback at full alarm volume (no fade-in) and re-arm.
+def _confirm_resume_playing(
+    token: str,
+    device_id: Optional[str],
+    device_name: str,
+    playlist_uri: str,
+) -> bool:
+    """True once a read shows the alarm context playing on the alarm device.
+
+    ``is_playing`` is required — a paused player at the old position is the
+    stale snooze state, not a successful resume.
+    """
+    for read in range(RESUME_CONFIRM_READS):
+        if read:
+            time.sleep(RESUME_CONFIRM_WAIT)
+        try:
+            playback = get_current_playback(token)
+        except Exception as exc:
+            logger.debug("💤 Snooze resume confirm read failed: %s", exc)
+            continue
+        if (
+            playback
+            and bool(playback.get("is_playing"))
+            and _device_matches(playback, device_id, device_name)
+            and _context_matches(playback, playlist_uri)
+        ):
+            return True
+    return False
+
+
+def _do_resume(token: str, status: Dict[str, Any]) -> bool:
+    """Resume alarm playback at full alarm volume (no fade-in).
 
     Explicitly raises the volume *before* starting playback to override a mute
     (the hardware snooze button mutes the device). start_playback also re-asserts
     the volume internally, but only after its playback verification succeeds — the
     pre-call guarantees the device is audible even if that verification degrades.
+
+    Returns True when playback was confirmed (session re-armed). Otherwise the
+    session stays "snoozing" with a short retry, see ``RESUME_RETRY_SECONDS``.
     """
     device_id = status.get("device_id")
+    device_name = status.get("device_name") or ""
     playlist_uri = status.get("playlist_uri") or ""
     # `or 50` (not `or 0`): a missing/zero stored volume must never resume muted.
     volume = int(status.get("volume") or 50)
     shuffle = bool(status.get("shuffle", False))
 
     started = False
+    confirmed = False
+    attempts = 0
     if device_id:
-        try:
-            set_volume(token, volume, device_id)  # override the mute before play
-        except Exception as exc:
-            logger.debug("💤 Snooze resume: pre-volume set failed: %s", exc)
-        try:
-            started = start_playback(token, device_id, playlist_uri, volume_percent=volume, shuffle=shuffle)
-        except Exception as exc:
-            logger.warning("💤 Snooze resume failed: %s", exc)
+        while attempts < RESUME_PLAY_ATTEMPTS and not confirmed:
+            attempts += 1
+            try:
+                set_volume(token, volume, device_id)  # override the mute before play
+            except Exception as exc:
+                logger.debug("💤 Snooze resume: pre-volume set failed: %s", exc)
+            try:
+                started = bool(start_playback(token, device_id, playlist_uri, volume_percent=volume, shuffle=shuffle))
+            except Exception as exc:
+                started = False
+                logger.warning("💤 Snooze resume failed: %s", exc)
+            if not started:
+                # play_with_retry already retried and tried the fallback device;
+                # leave further attempts to the snoozing retry.
+                break
+            confirmed = _confirm_resume_playing(token, device_id, device_name, playlist_uri)
+
+    # The user may have stopped the session while we were resuming: don't
+    # resurrect it with the write below.
+    current = _get_status_snapshot(force_refresh=True)
+    if not current.get("active"):
+        return False
 
     new_status = dict(status)
-    new_status["state"] = "armed"
-    new_status["resume_at"] = 0
-    new_status["snooze_count"] = int(status.get("snooze_count", 0)) + 1
+    if confirmed:
+        new_status["state"] = "armed"
+        new_status["resume_at"] = 0
+        new_status["snooze_count"] = int(status.get("snooze_count", 0)) + 1
+    else:
+        new_status["state"] = "snoozing"
+        new_status["resume_at"] = time.time() + RESUME_RETRY_SECONDS
     _write_status(new_status)
     resume_at = status.get("resume_at") or 0
     log_snooze_probe("resumed", {
         "volume": volume,
-        "started": bool(started),
-        "snooze_count": new_status["snooze_count"],
+        "started": started,
+        "confirmed": confirmed,
+        "attempts": attempts,
+        "snooze_count": int(new_status.get("snooze_count", 0)),
+        "retry_in_s": None if confirmed else RESUME_RETRY_SECONDS,
         "late_s": round(time.time() - resume_at, 1) if resume_at else None,
     })
 
-    if started:
+    if confirmed:
         logger.info("💤 Snooze resume: playback restarted at %d%% (count=%d)", volume, new_status["snooze_count"])
     else:
-        logger.warning("💤 Snooze resume could not start playback (device=%s)", status.get("device_name"))
+        logger.warning(
+            "💤 Snooze resume not confirmed playing (device=%s, attempts=%d) - retrying in %ds",
+            status.get("device_name"), attempts, RESUME_RETRY_SECONDS,
+        )
+    return confirmed

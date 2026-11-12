@@ -76,7 +76,10 @@ On the Pi only the `alarm_probe` logger reaches journald. Besides the scheduler 
 (since v1.12.11) the playback start (`execute_play_verify_read`, `execute_play_volume_enforced`),
 every fade-in read (`execute_fade_read`: reported volume, verdict, next step) and the snooze
 monitor as `"kind": "snooze_probe"` events (`snooze_state`: `session_started`, `armed_poll`,
-`snoozing_poll`, `snoozed`, `manual_resume_rearm`, `resumed`, `session_stopped`).
+`snoozing_poll`, `snoozed`, `manual_resume_rearm`, `resumed`, `session_stopped`). Since v1.12.13
+`resumed` carries `confirmed` (a read showed `is_playing` on the alarm device), `attempts` and
+`retry_in_s` (set when unconfirmed: the session stays snoozing and retries after that many seconds).
+In the Docker variant the same events are in `docker logs spotipi`.
 
 **Extract JSON logs with `jq`:**
 ```bash

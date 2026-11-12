@@ -1,4 +1,4 @@
-# SpotiPi Agent Guidelines (v1.12.12)
+# SpotiPi Agent Guidelines (v1.12.13)
 
 This file is the canonical source of AI coding instructions for this repository.
 

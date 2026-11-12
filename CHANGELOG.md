@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.13] - 2026-11-12
+
+### 🐛 Fixed
+- **Snooze no longer silently snoozes twice (~18 instead of 9 minutes).** About one in three snooze resumes reported success while the speaker stayed paused: the playback verification accepts a paused player at its old position, which is exactly the state after the snooze pause. The snooze monitor then took that silence for another snooze press and waited another full snooze period. A resume now only counts once Spotify reports the alarm playing on the alarm device; otherwise `/play` is retried (up to 3 times) and, if it still does not play, the session stays snoozing and tries again every 30 s. A late start is picked up and re-arms the snooze. The `resumed` probe event now reports `confirmed`, `attempts` and `retry_in_s`. (#6)
+
 ### ✨ Added
 - **Docker deployment for Raspberry Pi 5 (arm64).** New `Dockerfile`, `compose.yaml`, `deploy/docker/entrypoint.sh`, `.dockerignore` and `spotipi.env.example`. The container runs as UID 1000 with a read-only filesystem, no capabilities and a `/healthz` healthcheck; `config/`, `cache/` and `~/.spotipi/` are volumes under `./data`. The entrypoint re-copies `default_config.json` into the config volume on every start and fails with a clear message when the volumes are not writable. A fixed `hostname` plus the mounted `/etc/machine-id` keep the token-cache key stable across container re-creates. The systemd installation is unchanged. Guide: `Readme.MD`, section "Docker Setup (Raspberry Pi 5)". (#4)
 
