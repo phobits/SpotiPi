@@ -28,7 +28,9 @@ confirms the alarm playing; otherwise it stays snoozing and retries shortly.
 The session is *context-aware*: a pause/mute only counts as snooze while the
 alarm's own playlist is the active context on the alarm device. If the user
 actively plays something else (different context/device), the session ends
-(= dismissed). The window also auto-expires after ``snooze_window_minutes`` and
+(= dismissed). Powering the speaker off while the alarm plays audibly also
+dismisses: Spotify then reports no active player at all (``/me/player`` 204)
+right after a "playing" read, without the paused step a pause or mute shows. The window also auto-expires after ``snooze_window_minutes`` and
 can be stopped explicitly via :func:`stop_snooze_session`.
 """
 
@@ -81,6 +83,14 @@ STARTUP_SETTLE_SECONDS = max(0, int(os.getenv("SPOTIPI_SNOOZE_SETTLE_SECONDS", "
 # this band is unambiguous; the small non-zero floor tolerates devices whose mute
 # bottoms out at 1-2% rather than exactly 0.
 MUTE_THRESHOLD = 3
+
+# Power-off dismiss (issue #7). Switching the Argon radio off while the alarm
+# plays flips /me/player straight from "playing" to 204 (no active player);
+# a pause or mute keeps the player visible. So: an armed read that was audibly
+# playing, followed by POWER_OFF_READS consecutive 204 reads, ends the session
+# instead of snoozing. Not acted on inside the startup settle window, where
+# stale 204 reads are known to occur — there it stays a plain snooze.
+POWER_OFF_READS = 2
 
 # Poll cadence (seconds)
 ARMED_INTERVAL = 30 if LOW_POWER_MODE else 15
@@ -361,6 +371,8 @@ def _classify_armed(
     Returns one of:
         "playing"  -> our alarm is still playing audibly (keep watching)
         "paused"   -> alarm silenced via pause OR mute (snooze candidate)
+        "gone"     -> no active player at all (204): snooze candidate, or a
+                      power-off when it follows an audible "playing" read
         "takeover" -> something else is actively playing (dismiss)
 
     "paused" is the SILENCED verdict: it covers both a real pause
@@ -370,8 +382,9 @@ def _classify_armed(
     a muted foreign device is a takeover, not a snooze.
     """
     if playback is None:
-        # Nothing active anywhere -> alarm device most likely paused/dropped off.
-        return "paused"
+        # Nothing active anywhere -> alarm device paused/dropped off or was
+        # switched off. The monitor decides which from the preceding reads.
+        return "gone"
     if not bool(playback.get("is_playing")):
         return "paused"
     if _device_matches(playback, device_id, device_name) and _context_matches(playback, playlist_uri):
@@ -409,6 +422,10 @@ def _monitor_snooze(epoch: int) -> None:
     logger.info("💤 Snooze monitor thread started (epoch=%d)", epoch)
     pause_streak = 0
     seen_playing = False
+    # Power-off detection: the previous armed verdict, and whether the current
+    # silence streak started with a 204 directly after an audible "playing".
+    last_verdict: Optional[str] = None
+    power_off_streak = 0
     try:
         while True:
             # A newer session/monitor superseded this one.
@@ -449,6 +466,10 @@ def _monitor_snooze(epoch: int) -> None:
                 continue
 
             if state == "snoozing":
+                # A read from before the snooze must not count as the "playing"
+                # that precedes a power-off once the alarm is re-armed.
+                last_verdict = None
+                power_off_streak = 0
                 resume_at = status.get("resume_at") or 0
                 _pb_device = (playback or {}).get("device") or {}
                 log_snooze_probe("snoozing_poll", {
@@ -508,20 +529,42 @@ def _monitor_snooze(epoch: int) -> None:
                 "settled": settled,
                 "seen_playing": seen_playing,
                 "pause_streak": pause_streak,
+                "power_off_streak": power_off_streak,
             })
+            previous_verdict, last_verdict = last_verdict, verdict
             if verdict == "playing":
                 seen_playing = True
                 pause_streak = 0
+                power_off_streak = 0
             elif not settled:
                 # Still settling after alarm start: ignore stale pause/mute/takeover.
                 pause_streak = 0
+                power_off_streak = 0
             elif verdict == "takeover":
                 logger.info("💤 Foreign playback detected (device/context changed) - dismissing snooze")
                 stop_snooze_session("takeover")
                 return
-            else:  # "paused" – silenced via pause or mute
+            else:  # "paused" (pause or mute) or "gone" (204)
+                past_startup = (
+                    alarm_started_at <= 0
+                    or (now - alarm_started_at) >= STARTUP_SETTLE_SECONDS
+                )
+                if verdict == "gone" and (
+                    power_off_streak > 0
+                    or (previous_verdict == "playing" and past_startup)
+                ):
+                    power_off_streak += 1
+                else:
+                    # A pause/mute in the streak means a snooze press, not a power-off.
+                    power_off_streak = 0
+                if power_off_streak >= POWER_OFF_READS:
+                    # No Spotify command here: any request (e.g. the snooze pause)
+                    # re-activates the switched-off radio.
+                    logger.info("💤 Alarm device switched off while playing - dismissing snooze")
+                    stop_snooze_session("power_off")
+                    return
                 pause_streak += 1
-                if pause_streak >= PAUSE_DEBOUNCE_READS:
+                if pause_streak >= PAUSE_DEBOUNCE_READS and power_off_streak == 0:
                     _arm_snooze(token, status)
                     pause_streak = 0
 

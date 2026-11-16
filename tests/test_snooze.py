@@ -70,7 +70,7 @@ def test_classify_armed():
 
     assert snooze._classify_armed(playing, "dev1", "Forte", "spotify:playlist:p") == "playing"
     assert snooze._classify_armed(paused, "dev1", "Forte", "spotify:playlist:p") == "paused"
-    assert snooze._classify_armed(None, "dev1", "Forte", "spotify:playlist:p") == "paused"
+    assert snooze._classify_armed(None, "dev1", "Forte", "spotify:playlist:p") == "gone"
     assert snooze._classify_armed(foreign, "dev1", "Forte", "spotify:playlist:p") == "takeover"
     assert snooze._classify_armed(muted_ours, "dev1", "Forte", "spotify:playlist:p") == "paused"
     assert snooze._classify_armed(muted_low, "dev1", "Forte", "spotify:playlist:p") == "paused"
@@ -483,19 +483,28 @@ def test_maybe_resume_monitor(temp_status, monkeypatch):
 # Monitor loop (driven deterministically)
 # ---------------------------------------------------------------------------
 
-def _drive_monitor(monkeypatch, temp_status, initial_status, playback_script):
+def _drive_monitor(monkeypatch, temp_status, initial_status, playback_script, spotify_calls=None):
     """Run _monitor_snooze in-thread with a scripted playback sequence.
 
     Captures every status write so transitions can be asserted. The script is
     consumed one entry per loop iteration; when exhausted the session is
-    stopped so the loop terminates.
+    stopped so the loop terminates. Spotify commands are appended to
+    ``spotify_calls`` when a list is passed.
     """
+    calls = spotify_calls if spotify_calls is not None else []
+
+    def _cmd(name):
+        def _call(*a, **k):
+            calls.append(name)
+            return True
+        return _call
+
     monkeypatch.setattr(snooze.time, "sleep", lambda *_: None)
     monkeypatch.setattr(snooze, "get_access_token", lambda: "tok")
     monkeypatch.setattr(snooze, "refresh_access_token", lambda: "tok")
-    monkeypatch.setattr(snooze, "start_playback", lambda *a, **k: True)
-    monkeypatch.setattr(snooze, "set_volume", lambda *a, **k: True)
-    monkeypatch.setattr(snooze, "stop_playback", lambda *a, **k: True)
+    monkeypatch.setattr(snooze, "start_playback", _cmd("start_playback"))
+    monkeypatch.setattr(snooze, "set_volume", _cmd("set_volume"))
+    monkeypatch.setattr(snooze, "stop_playback", _cmd("stop_playback"))
 
     writes = []
     original_write = snooze._write_status
@@ -657,6 +666,78 @@ def test_monitor_arms_after_settle_window_without_confirmed_play(temp_status, mo
     initial = _armed_initial(alarm_started_at=time.time() - (snooze.STARTUP_SETTLE_SECONDS + 5))
     writes = _drive_monitor(monkeypatch, temp_status, initial, [paused, paused])
     assert len([w for w in writes if w.get("state") == "snoozing"]) == 1
+
+
+MUTED = {"is_playing": True, "device": {"id": "dev1", "volume_percent": 0}, "context": {"uri": "spotify:playlist:p"}}
+PAUSED = {"is_playing": False, "device": {"id": "dev1", "volume_percent": 45}, "context": {"uri": "spotify:playlist:p"}}
+
+
+def _stop_reasons(probes):
+    return [extra.get("reason") for state, extra in probes if state == "session_stopped"]
+
+
+def test_monitor_power_off_dismisses_without_spotify_command(temp_status, monkeypatch, snooze_probes):
+    # Issue #7 (2026-11-16 07:20): radio switched off while the alarm played ->
+    # /me/player went straight from playing to 204. That ends the session, and
+    # no command may reach Spotify (a pause re-activates the switched-off radio).
+    calls = []
+    writes = _drive_monitor(monkeypatch, temp_status, _armed_initial(), [PLAYING, None, None], calls)
+    assert _stop_reasons(snooze_probes) == ["power_off"]
+    assert not any(w.get("state") == "snoozing" for w in writes)
+    assert calls == []
+    assert snooze.get_snooze_status() == {"active": False}
+
+
+@pytest.mark.parametrize("script", [
+    [PLAYING, MUTED, None],
+    [PLAYING, None, MUTED],
+    [PLAYING, PAUSED, None],
+    [PLAYING, None, PAUSED],
+])
+def test_monitor_204_mixed_with_pause_or_mute_snoozes(temp_status, monkeypatch, snooze_probes, script):
+    writes = _drive_monitor(monkeypatch, temp_status, _armed_initial(), script)
+    assert len([w for w in writes if w.get("state") == "snoozing"]) == 1
+    assert "power_off" not in _stop_reasons(snooze_probes)
+
+
+def test_monitor_single_204_between_playing_reads_is_ignored(temp_status, monkeypatch, snooze_probes):
+    writes = _drive_monitor(monkeypatch, temp_status, _armed_initial(), [PLAYING, None, PLAYING, None, PLAYING])
+    assert not any(w.get("state") == "snoozing" for w in writes)
+    assert _stop_reasons(snooze_probes) == ["user"]  # only the test driver's stop
+
+
+def test_monitor_204_without_preceding_play_snoozes(temp_status, monkeypatch, snooze_probes):
+    # Settled via the settle window but never saw "playing": a 204 streak is
+    # an ordinary silence, not a proven power-off.
+    initial = _armed_initial(alarm_started_at=time.time() - (snooze.STARTUP_SETTLE_SECONDS + 5))
+    writes = _drive_monitor(monkeypatch, temp_status, initial, [None, None])
+    assert len([w for w in writes if w.get("state") == "snoozing"]) == 1
+    assert "power_off" not in _stop_reasons(snooze_probes)
+
+
+def test_monitor_power_off_inside_startup_window_snoozes(temp_status, monkeypatch, snooze_probes):
+    # Stale 204 reads are known right after the alarm starts: there a
+    # playing -> 204 streak stays a snooze (the safe fallback).
+    initial = _armed_initial(alarm_started_at=time.time())
+    writes = _drive_monitor(monkeypatch, temp_status, initial, [PLAYING, None, None])
+    assert len([w for w in writes if w.get("state") == "snoozing"]) == 1
+    assert "power_off" not in _stop_reasons(snooze_probes)
+
+
+def test_monitor_power_off_after_resume_dismisses(temp_status, monkeypatch, snooze_probes):
+    # The 2026-11-16 sequence: resume confirmed, one playing read, then 204 x2.
+    initial = _snoozing_due(alarm_started_at=time.time() - 3000)
+    writes = _drive_monitor(monkeypatch, temp_status, initial, [None, PLAYING, PLAYING, None, None])
+    assert [w.get("state") for w in writes if w.get("active")] == ["armed"]
+    assert _stop_reasons(snooze_probes) == ["power_off"]
+
+
+def test_monitor_204_while_snoozing_keeps_waiting(temp_status, monkeypatch, snooze_probes):
+    # A 204 shows up ~5 min into every snooze pause; it must not end anything.
+    initial = _armed_initial(state="snoozing", resume_at=time.time() + 300)
+    writes = _drive_monitor(monkeypatch, temp_status, initial, [None, None, None])
+    assert not any(w.get("state") == "armed" for w in writes)
+    assert _stop_reasons(snooze_probes) == ["user"]
 
 
 # ---------------------------------------------------------------------------

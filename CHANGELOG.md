@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.15] - 2026-11-16
+
+### ✨ Changed
+- **Switching the radio off ends the snooze session.** Powering the speaker off while the alarm plays makes Spotify report no active player at all (`/me/player` 204) directly after a "playing" read; a pause or mute keeps the player visible. Two such reads in a row now end the session (`session_stopped` reason `power_off`) instead of snoozing, and no command is sent to Spotify (the snooze pause used to wake the switched-off radio again). A 204 mixed with a pause/mute, a single 204, a 204 inside the startup settle window or while snoozing keeps the previous behaviour. `armed_poll` reports a 204 as `verdict: "gone"` and adds `power_off_streak`. (#7)
+
 ## [1.12.14] - 2026-11-12
 
 ### 🐛 Fixed

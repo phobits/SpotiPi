@@ -79,6 +79,9 @@ monitor as `"kind": "snooze_probe"` events (`snooze_state`: `session_started`, `
 `snoozing_poll`, `snoozed`, `manual_resume_rearm`, `resumed`, `session_stopped`). Since v1.12.13
 `resumed` carries `confirmed` (a read showed `is_playing` on the alarm device), `attempts` and
 `retry_in_s` (set when unconfirmed: the session stays snoozing and retries after that many seconds).
+Since v1.12.15 `armed_poll` reports `verdict: "gone"` for a 204 (no active player) instead of
+`"paused"`, plus `power_off_streak`. Two `gone` reads directly after an audible `playing` read
+(speaker switched off) end the session with `session_stopped` `reason: "power_off"`.
 In the Docker variant the same events are in `docker logs spotipi`.
 
 **Extract JSON logs with `jq`:**
