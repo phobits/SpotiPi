@@ -25,3 +25,11 @@ services:
     tmpfs: /tmp  # logs, sleep_status.json and snooze_status.json live under /tmp/spotipi_logs in production mode
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # Logs go to the host journal instead of Docker's json-file: that one is deleted with the container,
+    # so every rebuild (`up -d --build`) wiped the alarm/snooze probe history needed for debugging. The
+    # journal survives re-creates and is capped by journald (SystemMaxUse on the Pi). `docker logs spotipi`
+    # keeps working; `journalctl CONTAINER_NAME=spotipi` reads the same lines including older containers.
+    logging:
+      driver: journald
+      options:
+        tag: spotipi

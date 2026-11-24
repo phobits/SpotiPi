@@ -92,6 +92,8 @@ def test_compose_service_contract():
     assert "no-new-privileges:true" in service["security_opt"]
     assert service["tmpfs"] == "/tmp", "logs and sleep/snooze status live under /tmp in production"
     assert service["restart"] == "unless-stopped"
+    assert service["logging"]["driver"] == "journald", "json-file logs are lost on every container re-create"
+    assert service["logging"]["options"]["tag"] == "spotipi"
 
     container_ports = {mapping.split(":")[-1] for mapping in service["ports"]}
     assert container_ports == {"5000"}, "container port must match EXPOSE/PORT in the Dockerfile"

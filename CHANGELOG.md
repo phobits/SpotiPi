@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.16] - 2026-11-24
+
+### 🔧 Changed
+- **Container logs survive updates.** The Docker setup logs to the host's systemd journal (logging driver `journald`, tag `spotipi`) instead of Docker's `json-file`, which was deleted with the container on every `docker compose up -d --build` — and with it the alarm/snooze probe history needed for debugging. `docker logs spotipi` keeps working; `journalctl CONTAINER_NAME=spotipi` also shows earlier containers. The journal's own size cap applies. (#8)
+
 ## [1.12.15] - 2026-11-16
 
 ### ✨ Changed

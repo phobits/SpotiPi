@@ -1,4 +1,4 @@
-# SpotiPi (v1.12.15)
+# SpotiPi (v1.12.16)
 
 Smart Spotify alarm clock and sleep timer for Raspberry Pi.
 
@@ -145,8 +145,11 @@ What lives where:
 | `data/secrets/` | `/home/spotipi/.spotipi` | `.env` with Spotify credentials (written by the Settings UI), token cache |
 | `spotipi.env` | env_file | `FLASK_SECRET_KEY`, timezone, performance overrides |
 
-Logs go to `docker logs`; `/tmp` is a tmpfs, so `sleep_status.json` and `snooze_status.json` reset on
-restart (same as a reboot of the systemd setup). The container port is fixed at 5000; change the host
+Logs go to the host's systemd journal (logging driver `journald`), so they survive re-creating the
+container on an update. Read them with `docker logs spotipi` (current container) or
+`journalctl CONTAINER_NAME=spotipi` (also older containers; a persistent journal needs `Storage=persistent`
+in journald, Raspberry Pi OS keeps it in RAM by default). `/tmp` is a tmpfs, so `sleep_status.json` and
+`snooze_status.json` reset on restart (same as a reboot of the systemd setup). The container port is fixed at 5000; change the host
 side in `compose.yaml` (`ports`). Update with `git pull && docker compose up -d --build`.
 
 Migrating from a systemd installation: copy the old `~/.spotipi/.env` to `data/secrets/.env` and

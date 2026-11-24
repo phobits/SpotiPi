@@ -82,7 +82,9 @@ monitor as `"kind": "snooze_probe"` events (`snooze_state`: `session_started`, `
 Since v1.12.15 `armed_poll` reports `verdict: "gone"` for a 204 (no active player) instead of
 `"paused"`, plus `power_off_streak`. Two `gone` reads directly after an audible `playing` read
 (speaker switched off) end the session with `session_stopped` `reason: "power_off"`.
-In the Docker variant the same events are in `docker logs spotipi`.
+In the Docker variant the same events are in `docker logs spotipi`, and since v1.12.16 (logging
+driver `journald`) also in `journalctl CONTAINER_NAME=spotipi`, which keeps them across container
+re-creates.
 
 **Extract JSON logs with `jq`:**
 ```bash
