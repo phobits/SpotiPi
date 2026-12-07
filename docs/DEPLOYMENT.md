@@ -26,7 +26,7 @@ Mac Entwicklung              Raspberry Pi Produktion
 
 ### Deployment Ablauf
 1. **Entwickeln** auf dem Mac im Repo (`~/Development/repos/spotipi`).
-2. **Shippen** mit `/ship` (commit + push an `github`) — oder direkt `./scripts/deploy_to_pi.sh`.
+2. **Shippen** mit `/ship-it` (commit + push an `github`) — oder direkt `./scripts/deploy_to_pi.sh`.
 3. **Sync** via `rsync` auf den Pi (`scripts/deploy_to_pi.sh`), inkl. optionalem systemd-Unit-Refresh.
 4. **Auto-Neustart** der `spotipi.service`.
 5. **Bereit** unter `http://spotipi.local:5000`.

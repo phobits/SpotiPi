@@ -16,7 +16,7 @@
           },
           {
             "type": "command",
-            "command": "cmd=$(cat | jq -r '.tool_input.command'); echo \"$cmd\" | grep -qE '^git push' || exit 0; printf '{\"decision\":\"ask\",\"message\":\"git push detected — bist du sicher? Normalerweise über /ship (Quality Gates, Version Check, Doc Sync).\"}\\n'",
+            "command": "cmd=$(cat | jq -r '.tool_input.command'); echo \"$cmd\" | grep -qE '^git push' || exit 0; printf '{\"decision\":\"ask\",\"message\":\"git push detected — bist du sicher? Normalerweise über /ship-it (Quality Gates, Version Check, Doc Sync).\"}\\n'",
             "statusMessage": "Checking push workflow..."
           }
         ]

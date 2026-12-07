@@ -48,7 +48,7 @@ pytest tests/test_docker_assets.py    # keeps Dockerfile/compose/entrypoint cons
 
 ## Shipping
 
-`/ship` (the global workflow) reads this section. Requirements for a SpotiPi release:
+`/ship-it` (the global workflow) reads this section. Requirements for a SpotiPi release:
 
 - **Pre-ship gates:** the quality gates above — `pytest`; for `frontend/src/` changes also
   `npm run typecheck && npm run build && npm run budget:check`, commit the rebuilt `static/dist/`,
@@ -59,7 +59,7 @@ pytest tests/test_docker_assets.py    # keeps Dockerfile/compose/entrypoint cons
   `CHANGELOG.md` entry. The frontend footer reads it from the server-injected bootstrap payload
   (`bootstrap.app.version`, set in `src/routes/main.py` from `version.py`), and the `/healthz`
   endpoint returns it — no frontend rebuild needed for a version change.
-- **Post-push deploy: reserved for a human — `/ship` must NOT run it.** Report the deploy as pending
+- **Post-push deploy: reserved for a human — `/ship-it` must NOT run it.** Report the deploy as pending
   and stop there. `scripts/deploy_to_pi.sh` is a git-ignored per-machine copy of
   `deploy_to_pi.sh.example`, so a fix in the tracked example says nothing about the copy on *this*
   Mac. That exact gap has clobbered the Pi's live `config/production.json` twice (2026-06-15, and
