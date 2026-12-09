@@ -82,6 +82,12 @@ monitor as `"kind": "snooze_probe"` events (`snooze_state`: `session_started`, `
 Since v1.12.15 `armed_poll` reports `verdict: "gone"` for a 204 (no active player) instead of
 `"paused"`, plus `power_off_streak`. Two `gone` reads directly after an audible `playing` read
 (speaker switched off) end the session with `session_stopped` `reason: "power_off"`.
+Since v1.12.17 a failed alarm start logs `execute_start_failed` (no `execute_playback_started`, no
+snooze session) and the scheduler retries via catch-up for up to 10 minutes, every ~30 s once past
+the trigger window. The `device_discovery_result` of the execute phase carries `source`: `live`
+(Spotify's device list) or `cache` (`last_known_devices` fallback). Two `gone` reads before the
+alarm was ever heard playing log `snooze_state: "unheard_restart"` and restart it instead of
+snoozing (not counted in `snooze_count`).
 In the Docker variant the same events are in `docker logs spotipi`, and since v1.12.16 (logging
 driver `journald`) also in `journalctl CONTAINER_NAME=spotipi`, which keeps them across container
 re-creates.

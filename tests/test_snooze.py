@@ -706,13 +706,63 @@ def test_monitor_single_204_between_playing_reads_is_ignored(temp_status, monkey
     assert _stop_reasons(snooze_probes) == ["user"]  # only the test driver's stop
 
 
-def test_monitor_204_without_preceding_play_snoozes(temp_status, monkeypatch, snooze_probes):
-    # Settled via the settle window but never saw "playing": a 204 streak is
-    # an ordinary silence, not a proven power-off.
+def test_monitor_204_without_preceding_play_restarts_instead_of_snoozing(temp_status, monkeypatch, snooze_probes):
+    # 2026-12-09 06:30: /play never reached the speaker, the monitor saw only
+    # 204 reads and (before the fix) snoozed the silent alarm for 9 minutes.
+    # A 204 streak before the alarm was ever heard now restarts it at once:
+    # no pause command, no snooze counted, no power-off.
     initial = _armed_initial(alarm_started_at=time.time() - (snooze.STARTUP_SETTLE_SECONDS + 5))
-    writes = _drive_monitor(monkeypatch, temp_status, initial, [None, None])
-    assert len([w for w in writes if w.get("state") == "snoozing"]) == 1
+    calls = []
+    before = time.time()
+    writes = _drive_monitor(
+        monkeypatch, temp_status, initial, [None, None, None, PLAYING, PLAYING], calls,
+    )
+    states = [w.get("state") for w in writes if w.get("active")]
+    assert states == ["snoozing", "armed"]
+    restart = writes[0]
+    assert restart["unheard_restart"] is True
+    assert restart["resume_at"] <= time.time() and restart["resume_at"] >= before
+    rearmed = writes[1]
+    assert rearmed["snooze_count"] == 0
+    assert "unheard_restart" not in rearmed
+    assert "start_playback" in calls
+    assert "stop_playback" not in calls
+    probe_states = [state for state, _ in snooze_probes]
+    assert "unheard_restart" in probe_states
+    assert "snoozed" not in probe_states
     assert "power_off" not in _stop_reasons(snooze_probes)
+
+
+def test_monitor_single_204_before_play_does_not_restart(temp_status, monkeypatch, snooze_probes):
+    # The restart is debounced like a snooze press: one stray 204 is ignored.
+    initial = _armed_initial(alarm_started_at=time.time() - (snooze.STARTUP_SETTLE_SECONDS + 5))
+    writes = _drive_monitor(monkeypatch, temp_status, initial, [None, PLAYING, None, PLAYING])
+    assert not any(w.get("state") == "snoozing" for w in writes)
+    assert "unheard_restart" not in [state for state, _ in snooze_probes]
+
+
+def test_monitor_204_before_play_inside_settle_window_is_ignored(temp_status, monkeypatch, snooze_probes):
+    # Stale 204 reads right after the start: neither snooze nor restart.
+    initial = _armed_initial(alarm_started_at=time.time())
+    writes = _drive_monitor(monkeypatch, temp_status, initial, [None, None, None])
+    assert not any(w.get("state") == "snoozing" for w in writes)
+
+
+def test_monitor_unconfirmed_restart_counts_no_snooze_once_playing(temp_status, monkeypatch, snooze_probes):
+    # The first restart is not confirmed (speaker still unreachable): the session
+    # stays snoozing with the short retry and keeps the unheard flag, so the
+    # later confirmed resume still does not count as a snooze.
+    initial = _armed_initial(alarm_started_at=time.time() - (snooze.STARTUP_SETTLE_SECONDS + 5))
+    monkeypatch.setattr(snooze, "RESUME_PLAY_ATTEMPTS", 1)
+    monkeypatch.setattr(snooze, "RESUME_CONFIRM_READS", 1)
+    writes = _drive_monitor(monkeypatch, temp_status, initial, [None, None, None, None])
+    snoozing = [w for w in writes if w.get("state") == "snoozing"]
+    assert len(snoozing) == 2
+    retry = snoozing[1]
+    assert retry["unheard_restart"] is True
+    assert retry["resume_retries"] == 1
+    assert retry["resume_at"] > time.time() + snooze.RESUME_RETRY_SECONDS - 5
+    assert retry.get("snooze_count", 0) == 0
 
 
 def test_monitor_power_off_inside_startup_window_snoozes(temp_status, monkeypatch, snooze_probes):

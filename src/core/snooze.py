@@ -426,6 +426,8 @@ def _monitor_snooze(epoch: int) -> None:
     # silence streak started with a 204 directly after an audible "playing".
     last_verdict: Optional[str] = None
     power_off_streak = 0
+    # Consecutive 204 reads before the alarm was ever confirmed playing.
+    unheard_streak = 0
     try:
         while True:
             # A newer session/monitor superseded this one.
@@ -470,6 +472,7 @@ def _monitor_snooze(epoch: int) -> None:
                 # that precedes a power-off once the alarm is re-armed.
                 last_verdict = None
                 power_off_streak = 0
+                unheard_streak = 0
                 resume_at = status.get("resume_at") or 0
                 _pb_device = (playback or {}).get("device") or {}
                 log_snooze_probe("snoozing_poll", {
@@ -532,6 +535,8 @@ def _monitor_snooze(epoch: int) -> None:
                 "power_off_streak": power_off_streak,
             })
             previous_verdict, last_verdict = last_verdict, verdict
+            if verdict != "gone":
+                unheard_streak = 0
             if verdict == "playing":
                 seen_playing = True
                 pause_streak = 0
@@ -544,6 +549,18 @@ def _monitor_snooze(epoch: int) -> None:
                 logger.info("💤 Foreign playback detected (device/context changed) - dismissing snooze")
                 stop_snooze_session("takeover")
                 return
+            elif verdict == "gone" and not seen_playing:
+                # No player and the alarm was never heard: the start did not
+                # reach the speaker (start_playback's verification can pass on
+                # a stale read). Snoozing here would turn a silent alarm into
+                # snooze_minutes of more silence — restart it instead.
+                pause_streak = 0
+                power_off_streak = 0
+                unheard_streak += 1
+                if unheard_streak >= PAUSE_DEBOUNCE_READS:
+                    unheard_streak = 0
+                    if _restart_unheard_alarm(status):
+                        continue  # resume right away in the snoozing branch
             else:  # "paused" (pause or mute) or "gone" (204)
                 past_startup = (
                     alarm_started_at <= 0
@@ -573,6 +590,28 @@ def _monitor_snooze(epoch: int) -> None:
         logger.exception("Error in snooze monitor")
     finally:
         logger.info("💤 Snooze monitor thread exiting (epoch=%d)", epoch)
+
+
+def _restart_unheard_alarm(status: Dict[str, Any]) -> bool:
+    """Hand an alarm that never played to the resume path, immediately.
+
+    Reuses ``_do_resume`` (volume override, play confirmation, short retries)
+    by switching to "snoozing" with ``resume_at`` = now. ``unheard_restart``
+    keeps that restart from counting as a snooze. Returns False when the
+    session was stopped or changed state meanwhile.
+    """
+    current = _get_status_snapshot(force_refresh=True)
+    if not current.get("active") or current.get("state") != "armed":
+        return False
+    new_status = dict(status)
+    new_status["state"] = "snoozing"
+    new_status["resume_at"] = time.time()
+    new_status["resume_retries"] = 0
+    new_status["unheard_restart"] = True
+    _write_status(new_status)
+    logger.warning("💤 Alarm never heard playing (no active player) - restarting it instead of snoozing")
+    log_snooze_probe("unheard_restart", {"device": status.get("device_name")})
+    return True
 
 
 def _arm_snooze(token: Optional[str], status: Dict[str, Any], source: str = "monitor") -> None:
@@ -719,7 +758,9 @@ def _do_resume(token: str, status: Dict[str, Any]) -> bool:
         new_status["state"] = "armed"
         new_status["resume_at"] = 0
         new_status["resume_retries"] = 0
-        new_status["snooze_count"] = int(status.get("snooze_count", 0)) + 1
+        # A restart of a never-heard alarm is not a snooze.
+        if not new_status.pop("unheard_restart", False):
+            new_status["snooze_count"] = int(status.get("snooze_count", 0)) + 1
     else:
         retries = int(status.get("resume_retries", 0) or 0) + 1
         if retries >= RESUME_MAX_RETRIES:

@@ -14,8 +14,9 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..api.spotify import (get_access_token, get_current_playback,
-                           get_device_id, set_volume, start_playback)
+from ..api.spotify import (device_lookup_source, get_access_token,
+                           get_current_playback, get_device_id, set_volume,
+                           start_playback)
 from ..config import load_config
 from ..constants import ALARM_TRIGGER_WINDOW_MINUTES
 from ..utils.logger import setup_logger
@@ -364,7 +365,10 @@ def execute_alarm(
             )
             return False
         if probe:
-            probe.set_device_result("execute", "found", device_name=device_name, device_id=device_id)
+            probe.set_device_result(
+                "execute", "found", device_name=device_name, device_id=device_id,
+                source=device_lookup_source(device_name),
+            )
 
         target_volume = config.get("alarm_volume", 50)
         fade_in = config.get("fade_in", False)
@@ -406,30 +410,33 @@ def execute_alarm(
         def play_trace(event: str, data: Dict[str, Any]) -> None:
             log_alarm_probe(probe, f"execute_play_{event}", extra=data, force=True)
 
-        if not fade_in:
-            start_playback(
-                token,
-                device_id,
-                config.get("playlist_uri", ""),
-                volume_percent=target_volume,
-                shuffle=shuffle,
-                enforce_volume=True,
-                trace=play_trace,
+        started = start_playback(
+            token,
+            device_id,
+            config.get("playlist_uri", ""),
+            volume_percent=initial_volume,
+            shuffle=shuffle,
+            enforce_volume=True,
+            trace=play_trace,
+        )
+        if not started:
+            # Every /play attempt failed (seen live: 404 "Device not found" for
+            # a speaker that was in the device list). Report the failure so the
+            # scheduler retries (catch-up, up to its grace period) instead of
+            # arming a snooze session on silence — the snooze monitor would
+            # read that silence as a snooze press.
+            logger.warning(f"❌ Alarm playback could not be started on '{device_name}'")
+            log_alarm_probe(
+                probe,
+                "execute_start_failed",
+                extra={"device_name": device_name, "device_id": device_id},
+                force=True,
             )
-            log(f"▶️ Playback started directly with {target_volume}% alarm volume")
-        else:
-            start_playback(
-                token,
-                device_id,
-                config.get("playlist_uri", ""),
-                volume_percent=initial_volume,
-                shuffle=shuffle,
-                enforce_volume=True,
-                trace=play_trace,
-            )
+            return False
+        if fade_in:
             log("▶️ Playback started at 0% volume (Fade-In active)")
-
-        log("✅ Playback started.")
+        else:
+            log(f"▶️ Playback started directly with {target_volume}% alarm volume")
         log_alarm_probe(probe, "execute_playback_started", extra={"fade_in": fade_in})
 
         # Snooze-on-pause: while the alarm is playing, silencing the alarm

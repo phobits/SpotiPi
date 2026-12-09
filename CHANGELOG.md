@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.17] - 2026-12-09
+
+### 🐛 Fixed
+- **A failed alarm start no longer turns into a snooze.** On 2026-12-09 Spotify answered every `/play` for the bedroom speaker with 404 "Device not found", although it was in the device list. The alarm still reported success and armed the snooze session, whose monitor then took the silence (no active player) for a snooze press — the alarm first sounded 10 minutes late, via the snooze resume. Now a failed start returns a failure (`execute_start_failed`, no snooze session, a one-time alarm stays enabled) and the scheduler keeps retrying through its catch-up period for up to 10 minutes after the alarm time, every ~30 s once past the trigger window. The manual "test alarm" now reports such a failure too.
+- **An alarm that was never heard is restarted, not snoozed.** If the snooze monitor sees no active player twice in a row before it ever saw the alarm playing (outside the startup settle window), it restarts playback right away through the snooze-resume path (`snooze_state: "unheard_restart"`, not counted in `snooze_count`). A pause or mute keeps snoozing, and switching the radio off while it plays still ends the session.
+
+### 🔍 Diagnostics
+- The alarm probe's execute-phase `device_discovery_result` now carries `source`: `live` (Spotify's device list) or `cache` (`last_known_devices` fallback).
+
 ## [1.12.16] - 2026-11-24
 
 ### 🔧 Changed

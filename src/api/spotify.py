@@ -1643,6 +1643,18 @@ def _pick_device_by_name(
     return candidates[0][1]
 
 
+# Where get_device_id's latest answer per device came from: "live" (Spotify's
+# device list), "cache" (last_known_devices fallback for a device missing from
+# that list) or "missing". Only for the alarm probe; the spotify logger's INFO
+# lines (e.g. spotify.device.cached_id_used) do not reach the Pi's journal.
+_device_lookup_source: Dict[str, str] = {}
+
+
+def device_lookup_source(device_name: str) -> Optional[str]:
+    """Source of the latest get_device_id answer for ``device_name``, if any."""
+    return _device_lookup_source.get(_normalize_device_name(device_name))
+
+
 def get_device_id(token: str, device_name: str) -> Optional[str]:
     """Get device ID by device name.
     
@@ -1715,6 +1727,7 @@ def get_device_id(token: str, device_name: str) -> Optional[str]:
                 extra={"requested": device_name, "matched": matched_name, "device_id": device_id},
             )
         _remember_device_mapping(device_name, matched_name or device_name, device_id)
+        _device_lookup_source[normalized_requested] = "live"
         return device_id
 
     cached_entry = _load_cached_device_mapping(device_name)
@@ -1726,11 +1739,13 @@ def get_device_id(token: str, device_name: str) -> Optional[str]:
                 "spotify.device.cached_id_used",
                 extra={"requested": device_name, "cached_name": cached_name, "device_id": cached_id},
             )
+            _device_lookup_source[normalized_requested] = "cache"
             return cached_id
 
     available_names = [
         d.get("name") for d in devices if isinstance(d.get("name"), str)
     ]
+    _device_lookup_source[normalized_requested] = "missing"
     logger.warning(
         "spotify.device.not_found",
         extra={

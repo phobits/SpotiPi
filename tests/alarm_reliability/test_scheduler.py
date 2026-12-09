@@ -112,7 +112,7 @@ def _make_execute_env(monkeypatch, fixed_now, config):
     monkeypatch.setattr(alarm, "get_access_token", lambda: "token")
     monkeypatch.setattr(alarm, "get_device_id", lambda token, name: "device-123")
     monkeypatch.setattr(alarm, "set_volume", lambda *args, **kwargs: True)
-    monkeypatch.setattr(alarm, "start_playback", lambda *args, **kwargs: None)
+    monkeypatch.setattr(alarm, "start_playback", lambda *args, **kwargs: True)
     monkeypatch.setattr(alarm, "config_transaction", lambda: transaction)
     monkeypatch.setattr(alarm, "start_snooze_session", lambda *args, **kwargs: True)
     return transaction
@@ -203,7 +203,7 @@ def test_execute_alarm_catchup_within_grace(monkeypatch):
     monkeypatch.setattr(alarm, "get_access_token", lambda: "token")
     monkeypatch.setattr(alarm, "get_device_id", lambda token, name: "device-123")
     monkeypatch.setattr(alarm, "set_volume", lambda *args, **kwargs: True)
-    monkeypatch.setattr(alarm, "start_playback", lambda *args, **kwargs: None)
+    monkeypatch.setattr(alarm, "start_playback", lambda *args, **kwargs: True)
     monkeypatch.setattr(alarm, "config_transaction", lambda: transaction)
     monkeypatch.setattr(alarm, "start_snooze_session", lambda *args, **kwargs: True)
 
@@ -265,3 +265,60 @@ def test_pending_state_alarm_handles_recent_miss(monkeypatch):
     assert pending is not None
     delta = (datetime.datetime.now(tz=datetime.timezone.utc) - pending.astimezone(datetime.timezone.utc)).total_seconds()
     assert delta == pytest.approx(120, abs=5)
+
+
+def test_execute_alarm_failed_start_reports_failure(monkeypatch):
+    # 2026-12-09 06:30: every /play returned 404, yet execute_alarm reported
+    # success and armed a snooze session on the silence. A failed start must
+    # return False (so the scheduler retries), arm nothing and leave a
+    # one-time alarm enabled.
+    fixed_now = datetime.datetime(2025, 1, 1, 7, 0, tzinfo=TZ)
+    config = {
+        "enabled": True,
+        "time": "07:00",
+        "device_name": "Living Room",
+        "playlist_uri": "spotify:playlist:test",
+        "alarm_volume": 50,
+        "fade_in": False,
+        "shuffle": False,
+        "last_known_devices": {},
+    }
+    transaction = _make_execute_env(monkeypatch, fixed_now, config)
+    monkeypatch.setattr(alarm, "start_playback", lambda *args, **kwargs: False)
+    sessions = []
+    monkeypatch.setattr(alarm, "start_snooze_session", lambda *a, **k: sessions.append(k) or True)
+    probes = []
+    monkeypatch.setattr(alarm, "log_alarm_probe", lambda probe, state, **kw: probes.append(state))
+
+    assert alarm.execute_alarm() is False
+    assert sessions == []
+    assert transaction.saved is None
+    assert "execute_start_failed" in probes
+    assert "execute_playback_started" not in probes
+    assert "execute_complete" not in probes
+
+
+def test_retry_delay_slows_down_once_past_trigger_window():
+    from src.core.alarm_scheduler import (LATE_RETRY_INTERVAL_SECONDS, LOCAL_TZ,
+                                          AlarmScheduler)
+
+    sched = AlarmScheduler()
+    now = datetime.datetime.now(tz=LOCAL_TZ)
+    inside = sched._retry_delay(0, now - datetime.timedelta(seconds=30), now=now)
+    assert inside < LATE_RETRY_INTERVAL_SECONDS
+    late = sched._retry_delay(0, now - datetime.timedelta(seconds=200), now=now)
+    assert late >= LATE_RETRY_INTERVAL_SECONDS
+
+
+@pytest.mark.parametrize("seconds_late,expect_pending", [(590, True), (700, False)])
+def test_unexecuted_alarm_stays_pending_until_catchup_grace(seconds_late, expect_pending):
+    # A failed execution records no executed_utc, so the scheduler keeps
+    # re-entering catch-up for the same alarm until CATCHUP_GRACE_SECONDS (600).
+    from src.core.alarm_scheduler import CATCHUP_GRACE_SECONDS, AlarmScheduler
+
+    assert CATCHUP_GRACE_SECONDS == 600
+    sched = AlarmScheduler()
+    scheduled_utc = datetime.datetime.now(tz=datetime.timezone.utc) - datetime.timedelta(seconds=seconds_late)
+    sched._state = {"scheduled_utc": scheduled_utc.isoformat(), "alarm_time": "07:00"}
+    sched._last_alarm_time = "07:00"
+    assert (sched._pending_state_alarm() is not None) is expect_pending

@@ -399,3 +399,24 @@ def test_save_token_atomically_sets_permissions_on_importerror_fallback(monkeypa
     assert temp_token_path.exists()
     assert chmod_calls
     assert chmod_calls[-1][1] == 0o600
+
+
+def test_get_device_id_records_live_or_cache_source(monkeypatch):
+    # The alarm probe reports whether the device id came from Spotify's live
+    # device list or from the last_known_devices fallback.
+    monkeypatch.setattr(spotify, "_remember_device_mapping", lambda *a, **k: None)
+    monkeypatch.setattr(spotify, "_last_device_invalidation", time.time())  # skip refetch
+    monkeypatch.setattr(spotify, "_load_cached_device_mapping",
+                        lambda name: {"id": "cached-id", "name": "Schlafzimmer"})
+
+    monkeypatch.setattr(spotify, "get_devices", lambda token: [{"id": "live-id", "name": "Schlafzimmer"}])
+    assert spotify.get_device_id("tok", "Schlafzimmer") == "live-id"
+    assert spotify.device_lookup_source("schlafzimmer") == "live"
+
+    monkeypatch.setattr(spotify, "get_devices", lambda token: [{"id": "x", "name": "Küche"}])
+    assert spotify.get_device_id("tok", "Schlafzimmer") == "cached-id"
+    assert spotify.device_lookup_source("Schlafzimmer") == "cache"
+
+    monkeypatch.setattr(spotify, "_load_cached_device_mapping", lambda name: None)
+    assert spotify.get_device_id("tok", "Schlafzimmer") is None
+    assert spotify.device_lookup_source("Schlafzimmer") == "missing"

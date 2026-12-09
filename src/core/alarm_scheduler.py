@@ -37,6 +37,11 @@ CATCHUP_GRACE_SECONDS = max(
     int(ALARM_TRIGGER_WINDOW_MINUTES * 60),
     int(os.getenv("SPOTIPI_CATCHUP_GRACE_SECONDS", "600")),
 )
+# Retry cadence once an alarm is overdue by more than the trigger window. A
+# failed execution stays pending (no executed_utc), so the loop re-enters
+# catch-up until CATCHUP_GRACE_SECONDS; without this floor every retry would
+# hit Spotify again after only the ~1-10 s execution backoff.
+LATE_RETRY_INTERVAL_SECONDS = 30.0
 DNS_PROBE_HOST = os.getenv("SPOTIPI_DNS_PROBE_HOST", "api.spotify.com")
 STATE_PATH = Path(__file__).resolve().parents[2] / "cache" / "alarm_scheduler_state.json"
 STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -256,6 +261,22 @@ class AlarmScheduler:
         base = min(10.0, 2 ** min(attempt, 3))
         jitter = random.uniform(0.2, 0.7)
         return base + jitter
+
+    def _retry_delay(
+        self, attempt: int, next_alarm: _dt.datetime, now: Optional[_dt.datetime] = None
+    ) -> float:
+        """Backoff before the next execution attempt.
+
+        Inside the trigger window retries stay fast; past it (the alarm keeps
+        failing, e.g. the speaker is unreachable) they slow down to
+        LATE_RETRY_INTERVAL_SECONDS.
+        """
+        delay = self._compute_backoff(attempt)
+        if now is None:
+            now = _dt.datetime.now(tz=LOCAL_TZ)
+        if (now - next_alarm).total_seconds() > ALARM_TRIGGER_WINDOW_MINUTES * 60:
+            delay = max(delay, LATE_RETRY_INTERVAL_SECONDS)
+        return delay
 
     def _window_open_delay(self, next_alarm: _dt.datetime, now: Optional[_dt.datetime] = None) -> float:
         """Seconds to sleep until the execution/retry window opens.
@@ -519,7 +540,7 @@ class AlarmScheduler:
                     log_alarm_probe(context, "execute_success", extra={"window_deadline": window_deadline}, force=True)
                     break
 
-                delay = self._compute_backoff(attempt)
+                delay = self._retry_delay(attempt, next_alarm)
                 log_alarm_probe(
                     context,
                     "execute_retry",
