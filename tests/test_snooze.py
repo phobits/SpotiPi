@@ -733,6 +733,36 @@ def test_monitor_204_without_preceding_play_restarts_instead_of_snoozing(temp_st
     assert "power_off" not in _stop_reasons(snooze_probes)
 
 
+def test_monitor_pause_without_preceding_play_restarts_instead_of_snoozing(temp_status, monkeypatch, snooze_probes):
+    # 2026-12-18 07:00: /play 204, but the device stayed paused (is_playing
+    # False) and was never heard. Two paused reads after the settle window
+    # snoozed it for 9 minutes; they now restart it like the 204 case.
+    initial = _armed_initial(alarm_started_at=time.time() - (snooze.STARTUP_SETTLE_SECONDS + 5))
+    calls = []
+    writes = _drive_monitor(
+        monkeypatch, temp_status, initial, [PAUSED, PAUSED, PLAYING, PLAYING], calls,
+    )
+    states = [w.get("state") for w in writes if w.get("active")]
+    assert states == ["snoozing", "armed"]
+    assert writes[0]["unheard_restart"] is True
+    assert writes[1]["snooze_count"] == 0
+    assert "start_playback" in calls
+    assert "stop_playback" not in calls
+    probe_states = [state for state, _ in snooze_probes]
+    assert "unheard_restart" in probe_states
+    assert "snoozed" not in probe_states
+
+
+def test_monitor_mute_before_play_still_snoozes(temp_status, monkeypatch, snooze_probes):
+    # The hardware snooze button mutes (is_playing True, volume 0). A fast mute
+    # before any "playing" read is a real snooze press, not an unheard alarm.
+    initial = _armed_initial(alarm_started_at=time.time() - (snooze.STARTUP_SETTLE_SECONDS + 5))
+    writes = _drive_monitor(monkeypatch, temp_status, initial, [MUTED, MUTED, MUTED])
+    snoozing = [w for w in writes if w.get("state") == "snoozing"]
+    assert snoozing and not snoozing[0].get("unheard_restart")
+    assert "unheard_restart" not in [state for state, _ in snooze_probes]
+
+
 def test_monitor_single_204_before_play_does_not_restart(temp_status, monkeypatch, snooze_probes):
     # The restart is debounced like a snooze press: one stray 204 is ignored.
     initial = _armed_initial(alarm_started_at=time.time() - (snooze.STARTUP_SETTLE_SECONDS + 5))

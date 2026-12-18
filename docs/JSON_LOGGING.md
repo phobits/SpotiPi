@@ -88,6 +88,10 @@ the trigger window. The `device_discovery_result` of the execute phase carries `
 (Spotify's device list) or `cache` (`last_known_devices` fallback). Two `gone` reads before the
 alarm was ever heard playing log `snooze_state: "unheard_restart"` and restart it instead of
 snoozing (not counted in `snooze_count`).
+Since v1.12.18 the alarm start only verifies on `is_playing` (a paused read with `progress_ms > 0`
+gives `execute_play_unverified` and `/play` is re-sent), and paused reads (`is_playing: false`)
+before the alarm was heard also lead to `unheard_restart`; its `verdict` field says which
+(`gone`/`paused`). A mute (`is_playing: true`, volume 0) still snoozes.
 In the Docker variant the same events are in `docker logs spotipi`, and since v1.12.16 (logging
 driver `journald`) also in `journalctl CONTAINER_NAME=spotipi`, which keeps them across container
 re-creates.

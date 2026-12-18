@@ -410,6 +410,9 @@ def execute_alarm(
         def play_trace(event: str, data: Dict[str, Any]) -> None:
             log_alarm_probe(probe, f"execute_play_{event}", extra=data, force=True)
 
+        # require_playing: a paused player at a stale position is not a started
+        # alarm (2026-12-18: /play 204, device stayed paused) — it must fail
+        # verification so /play is re-sent.
         started = start_playback(
             token,
             device_id,
@@ -417,11 +420,13 @@ def execute_alarm(
             volume_percent=initial_volume,
             shuffle=shuffle,
             enforce_volume=True,
+            require_playing=True,
             trace=play_trace,
         )
         if not started:
             # Every /play attempt failed (seen live: 404 "Device not found" for
-            # a speaker that was in the device list). Report the failure so the
+            # a speaker that was in the device list; 204 with the device never
+            # leaving pause). Report the failure so the
             # scheduler retries (catch-up, up to its grace period) instead of
             # arming a snooze session on silence — the snooze monitor would
             # read that silence as a snooze press.

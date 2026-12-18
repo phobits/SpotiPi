@@ -213,11 +213,34 @@ def test_play_with_retry_threads_enforce_and_trace(monkeypatch):
     assert spotify.start_playback("tok", "dev1", "spotify:playlist:p", volume_percent=0,
                                   enforce_volume=True, trace=trace) is True
     assert seen["start"] == {"enforce_volume": True, "trace": trace}
-    assert seen["verify"] == {"expected_volume": 0, "trace": trace}
+    assert seen["verify"] == {"expected_volume": 0, "require_playing": False, "trace": trace}
     assert "verified" in events
 
     assert spotify.start_playback("tok", "dev1", "spotify:playlist:p", volume_percent=50) is True
     assert seen["verify"]["expected_volume"] is None
+
+    assert spotify.start_playback("tok", "dev1", "spotify:playlist:p", require_playing=True) is True
+    assert seen["verify"]["require_playing"] is True
+
+
+def test_verify_require_playing_rejects_stale_paused_read(monkeypatch):
+    # 2026-12-18 07:00: /play 204, then the device stayed paused at a stale
+    # position. The lenient default accepts that (progress_ms > 0); the alarm's
+    # require_playing must not, so /play is re-sent.
+    monkeypatch.setattr(spotify, "set_volume", lambda *a, **k: True)
+    stale = {"is_playing": False, "progress_ms": 12333, "device": {"id": "dev1", "volume_percent": 45},
+             "context": {"uri": "spotify:playlist:p"}}
+    _verify_reads(monkeypatch, [stale])
+    assert spotify._verify_playback_state("tok", "dev1", "spotify:playlist:p", attempts=2, wait_seconds=0.2) is True
+    _verify_reads(monkeypatch, [stale])
+    assert spotify._verify_playback_state(
+        "tok", "dev1", "spotify:playlist:p", attempts=2, wait_seconds=0.2, require_playing=True,
+    ) is False
+    playing = dict(stale, is_playing=True)
+    _verify_reads(monkeypatch, [stale, playing])
+    assert spotify._verify_playback_state(
+        "tok", "dev1", "spotify:playlist:p", attempts=3, wait_seconds=0.2, require_playing=True,
+    ) is True
 
 
 def test_start_playback_without_volume_leaves_device_volume(monkeypatch):

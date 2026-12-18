@@ -298,6 +298,30 @@ def test_execute_alarm_failed_start_reports_failure(monkeypatch):
     assert "execute_complete" not in probes
 
 
+def test_execute_alarm_requires_audible_start(monkeypatch):
+    # 2026-12-18 07:00: /play 204 but the device stayed paused, and the lenient
+    # verification (progress_ms > 0) counted that as a start. The alarm must ask
+    # for strict verification.
+    fixed_now = datetime.datetime(2025, 1, 1, 7, 0, tzinfo=TZ)
+    config = {
+        "enabled": True,
+        "time": "07:00",
+        "device_name": "Living Room",
+        "playlist_uri": "spotify:playlist:test",
+        "alarm_volume": 50,
+        "fade_in": False,
+        "shuffle": False,
+        "last_known_devices": {},
+    }
+    _make_execute_env(monkeypatch, fixed_now, config)
+    calls = []
+    monkeypatch.setattr(alarm, "start_playback", lambda *a, **k: calls.append(k) or True)
+
+    assert alarm.execute_alarm() is True
+    assert len(calls) == 1
+    assert calls[0]["require_playing"] is True
+
+
 def test_retry_delay_slows_down_once_past_trigger_window():
     from src.core.alarm_scheduler import (LATE_RETRY_INTERVAL_SECONDS, LOCAL_TZ,
                                           AlarmScheduler)

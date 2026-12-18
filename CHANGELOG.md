@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.18] - 2026-12-18
+
+### 🐛 Fixed
+- **An alarm that Spotify accepts but the speaker never plays is retried, not snoozed.** On 2026-12-18 `/play` returned 204, but the bedroom speaker stayed paused at a stale position. The start check accepted a paused player with `progress_ms > 0`, the fade ramped a paused stream, and the snooze monitor took the pause for a snooze press — the alarm first sounded 10 minutes late, via the snooze resume. The alarm start now only counts once Spotify reports `is_playing`, so `/play` is re-sent (and, if it never plays, the v1.12.17 catch-up retries apply). Manual play and the sleep timer keep the lenient check.
+- **A paused alarm that was never heard is restarted, too.** `unheard_restart` now also covers two paused reads (`is_playing: false`) before the alarm was ever heard playing, not only "no active player"; its probe carries `verdict` (`gone`/`paused`). A mute — what the radio's snooze button does — still snoozes.
+
 ## [1.12.17] - 2026-12-09
 
 ### 🐛 Fixed

@@ -1913,6 +1913,7 @@ def _verify_playback_state(
     wait_seconds: float = PLAYBACK_VERIFY_WAIT,
     *,
     expected_volume: Optional[int] = None,
+    require_playing: bool = False,
     trace: Optional[PlaybackTrace] = None,
 ) -> bool:
     """Poll the player API to ensure playback is active on the expected device.
@@ -1920,6 +1921,11 @@ def _verify_playback_state(
     With ``expected_volume`` every read that shows our device at a different
     volume re-asserts it, so a speaker that restored its own volume on stream
     start is corrected within one poll instead of after verification.
+
+    By default a paused player with ``progress_ms > 0`` also counts as started.
+    ``require_playing`` accepts only ``is_playing``: on 2026-12-18 the alarm's
+    /play returned 204, the device stayed paused at a stale position, and the
+    lenient check reported success for a silent alarm.
     """
     logger = logging.getLogger('spotify')
     context_uri_expected = playlist_uri if playlist_uri and not playlist_uri.startswith("spotify:track:") else None
@@ -1988,7 +1994,7 @@ def _verify_playback_state(
                 else:
                     matched = bool(item_uri)
 
-                if matched and (is_playing or progress_ms > 0):
+                if matched and (is_playing or (progress_ms > 0 and not require_playing)):
                     return True
 
         if attempt + 1 < attempts:
@@ -2006,6 +2012,7 @@ def play_with_retry(
     *,
     fallback_device: Optional[str] = None,
     enforce_volume: bool = False,
+    require_playing: bool = False,
     trace: Optional[PlaybackTrace] = None,
 ) -> bool:
     """Start playback with retries, verification, and optional fallback device.
@@ -2014,7 +2021,8 @@ def play_with_retry(
     only callers that own a volume (alarm, snooze resume, sleep timer) pass one.
     ``enforce_volume`` re-asserts ``volume_percent`` right after ``/play`` and on
     every verification read that disagrees (see ``_start_playback_on_device``);
-    ``trace`` observes the sequence for diagnostics.
+    ``require_playing`` makes verification accept only ``is_playing`` (see
+    ``_verify_playback_state``); ``trace`` observes the sequence for diagnostics.
     """
     logger = logging.getLogger('spotify')
 
@@ -2068,6 +2076,7 @@ def play_with_retry(
                     target_device_id,
                     playlist_uri,
                     expected_volume=volume_percent if enforce_volume else None,
+                    require_playing=require_playing,
                     trace=trace,
                 ):
                     elapsed = time.perf_counter() - start_time
@@ -2187,6 +2196,7 @@ def start_playback(
     shuffle: bool = False,
     *,
     enforce_volume: bool = False,
+    require_playing: bool = False,
     trace: Optional[PlaybackTrace] = None,
 ) -> bool:
     """Backward-compatible wrapper that delegates to play_with_retry."""
@@ -2197,6 +2207,7 @@ def start_playback(
         volume_percent=volume_percent,
         shuffle=shuffle,
         enforce_volume=enforce_volume,
+        require_playing=require_playing,
         trace=trace,
     )
 

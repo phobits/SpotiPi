@@ -426,7 +426,8 @@ def _monitor_snooze(epoch: int) -> None:
     # silence streak started with a 204 directly after an audible "playing".
     last_verdict: Optional[str] = None
     power_off_streak = 0
-    # Consecutive 204 reads before the alarm was ever confirmed playing.
+    # Consecutive "never heard" reads (204, or a real pause with is_playing
+    # False) before the alarm was ever confirmed playing.
     unheard_streak = 0
     try:
         while True:
@@ -535,7 +536,14 @@ def _monitor_snooze(epoch: int) -> None:
                 "power_off_streak": power_off_streak,
             })
             previous_verdict, last_verdict = last_verdict, verdict
-            if verdict != "gone":
+            # "Never heard": no player at all, or a paused player (is_playing
+            # False) — not a mute, which keeps is_playing True at volume 0 and
+            # is what the hardware snooze button does.
+            unheard_read = not seen_playing and (
+                verdict == "gone"
+                or (verdict == "paused" and not bool((playback or {}).get("is_playing")))
+            )
+            if not unheard_read:
                 unheard_streak = 0
             if verdict == "playing":
                 seen_playing = True
@@ -549,17 +557,18 @@ def _monitor_snooze(epoch: int) -> None:
                 logger.info("💤 Foreign playback detected (device/context changed) - dismissing snooze")
                 stop_snooze_session("takeover")
                 return
-            elif verdict == "gone" and not seen_playing:
-                # No player and the alarm was never heard: the start did not
-                # reach the speaker (start_playback's verification can pass on
-                # a stale read). Snoozing here would turn a silent alarm into
-                # snooze_minutes of more silence — restart it instead.
+            elif unheard_read:
+                # No player, or a paused one, and the alarm was never heard: the
+                # start did not reach the speaker (2026-12-09: /play 404;
+                # 2026-12-18: /play 204 but the device stayed paused). Snoozing
+                # here would turn a silent alarm into snooze_minutes of more
+                # silence — restart it instead.
                 pause_streak = 0
                 power_off_streak = 0
                 unheard_streak += 1
                 if unheard_streak >= PAUSE_DEBOUNCE_READS:
                     unheard_streak = 0
-                    if _restart_unheard_alarm(status):
+                    if _restart_unheard_alarm(status, verdict):
                         continue  # resume right away in the snoozing branch
             else:  # "paused" (pause or mute) or "gone" (204)
                 past_startup = (
@@ -592,7 +601,7 @@ def _monitor_snooze(epoch: int) -> None:
         logger.info("💤 Snooze monitor thread exiting (epoch=%d)", epoch)
 
 
-def _restart_unheard_alarm(status: Dict[str, Any]) -> bool:
+def _restart_unheard_alarm(status: Dict[str, Any], verdict: str = "gone") -> bool:
     """Hand an alarm that never played to the resume path, immediately.
 
     Reuses ``_do_resume`` (volume override, play confirmation, short retries)
@@ -609,8 +618,8 @@ def _restart_unheard_alarm(status: Dict[str, Any]) -> bool:
     new_status["resume_retries"] = 0
     new_status["unheard_restart"] = True
     _write_status(new_status)
-    logger.warning("💤 Alarm never heard playing (no active player) - restarting it instead of snoozing")
-    log_snooze_probe("unheard_restart", {"device": status.get("device_name")})
+    logger.warning("💤 Alarm never heard playing - restarting it instead of snoozing")
+    log_snooze_probe("unheard_restart", {"device": status.get("device_name"), "verdict": verdict})
     return True
 
 
