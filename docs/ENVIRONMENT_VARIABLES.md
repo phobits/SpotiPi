@@ -269,6 +269,10 @@ PORT=8080              # Custom port
 | `SPOTIPI_PLAYER_JITTER` | `0.35` | Randomized jitter factor for player retry delays. |
 | `SPOTIPI_PLAYBACK_VERIFY_ATTEMPTS` | `6` | Number of polling checks to verify playback actually started. |
 | `SPOTIPI_PLAYBACK_VERIFY_WAIT` | `1.0` | Delay (seconds) between playback verification checks. |
+| `SPOTIPI_VOLUME_GUARD_INTERVAL` | `0.5` | Alarm start: interval (seconds) of blind re-sets of the start volume while playback is verified. |
+| `SPOTIPI_VOLUME_GUARD_MAX_SECONDS` | `15.0` | Alarm start: hard cap (seconds) for the blind volume re-sets. |
+| `SPOTIPI_VOLUME_CONFIRM_READS` | `4` | Alarm start: read-backs after verification until the speaker reports the start volume. |
+| `SPOTIPI_VOLUME_CONFIRM_WAIT` | `0.5` | Alarm start: delay (seconds) before each volume read-back. |
 | `SPOTIPI_SHUFFLE_RETRY_ATTEMPTS` | `2` | Retry count for shuffle mode activation. |
 | `SPOTIPI_SHUFFLE_RETRY_DELAY` | `0.75` | Delay (seconds) between shuffle retries. |
 | `SPOTIPI_BREAKER_THRESHOLD` | `3` | Circuit-breaker failure threshold before opening breaker state. |

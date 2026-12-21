@@ -92,6 +92,10 @@ Since v1.12.18 the alarm start only verifies on `is_playing` (a paused read with
 gives `execute_play_unverified` and `/play` is re-sent), and paused reads (`is_playing: false`)
 before the alarm was heard also lead to `unheard_restart`; its `verdict` field says which
 (`gone`/`paused`). A mute (`is_playing: true`, volume 0) still snoozes.
+Since v1.12.19 the alarm's start volume is re-sent blindly every 0.5 s while the start is verified
+(`execute_play_volume_guard`: `sent`, `failed`, `elapsed_s`, `stuck`) and read back after it until the
+speaker reports it (`execute_play_volume_enforced` with `phase: "confirm"`, then
+`execute_play_volume_confirmed` or `execute_play_volume_unconfirmed`).
 In the Docker variant the same events are in `docker logs spotipi`, and since v1.12.16 (logging
 driver `journald`) also in `journalctl CONTAINER_NAME=spotipi`, which keeps them across container
 re-creates.

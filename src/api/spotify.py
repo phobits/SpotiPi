@@ -149,6 +149,12 @@ FALLBACK_DEVICE_NAME = os.getenv('SPOTIPI_FALLBACK_DEVICE')
 
 PLAYBACK_VERIFY_ATTEMPTS = max(2, int(os.getenv('SPOTIPI_PLAYBACK_VERIFY_ATTEMPTS', '6')))
 PLAYBACK_VERIFY_WAIT = max(0.2, _coerce_float(os.getenv('SPOTIPI_PLAYBACK_VERIFY_WAIT', None), 1.0))
+# Volume guard (enforce_volume only): blind re-sets of the start volume while
+# the speaker comes up, and read-backs after verification until it sticks.
+VOLUME_GUARD_INTERVAL = max(0.2, _coerce_float(os.getenv('SPOTIPI_VOLUME_GUARD_INTERVAL', None), 0.5))
+VOLUME_GUARD_MAX_SECONDS = max(1.0, _coerce_float(os.getenv('SPOTIPI_VOLUME_GUARD_MAX_SECONDS', None), 15.0))
+VOLUME_CONFIRM_READS = max(1, int(os.getenv('SPOTIPI_VOLUME_CONFIRM_READS', '4')))
+VOLUME_CONFIRM_WAIT = max(0.2, _coerce_float(os.getenv('SPOTIPI_VOLUME_CONFIRM_WAIT', None), 0.5))
 SHUFFLE_RETRY_ATTEMPTS = max(1, int(os.getenv('SPOTIPI_SHUFFLE_RETRY_ATTEMPTS', '2')))
 SHUFFLE_RETRY_DELAY = max(0.2, _coerce_float(os.getenv('SPOTIPI_SHUFFLE_RETRY_DELAY', None), 0.75))
 
@@ -2003,6 +2009,106 @@ def _verify_playback_state(
     return False
 
 
+class _VolumeGuard:
+    """Re-assert a volume at a fixed interval, without reading first, until stopped.
+
+    The speaker takes its own last volume when the stream starts, and while
+    that happens ``/me/player`` can stay empty for seconds (2026-12-21: 5 empty
+    reads, first read at progress 4282 ms and volume 43). Read-driven
+    enforcement cannot act in that gap; blind re-sets can.
+    """
+
+    def __init__(self, token: str, device_id: str, volume: int) -> None:
+        self._token = token
+        self._device_id = device_id
+        self._volume = volume
+        self._stop = threading.Event()
+        self._started = time.monotonic()
+        self.sent = 0
+        self.failed = 0
+        self._thread = threading.Thread(target=self._run, name="spotipi-volume-guard", daemon=True)
+
+    def start(self) -> "_VolumeGuard":
+        self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        deadline = self._started + VOLUME_GUARD_MAX_SECONDS
+        while not self._stop.wait(VOLUME_GUARD_INTERVAL):
+            if time.monotonic() >= deadline:
+                return
+            try:
+                ok = set_volume(self._token, self._volume, self._device_id)
+            except Exception:
+                ok = False
+            self.sent += 1
+            if not ok:
+                self.failed += 1
+
+    def stop(self) -> Dict[str, Any]:
+        """Stop and wait for an in-flight PUT, so none lands after the caller's next volume."""
+        self._stop.set()
+        self._thread.join(timeout=3.0)
+        return {
+            "sent": self.sent,
+            "failed": self.failed,
+            "elapsed_s": round(time.monotonic() - self._started, 3),
+            "stuck": self._thread.is_alive(),
+        }
+
+
+def _confirm_volume(
+    token: str,
+    device_id: str,
+    expected_volume: int,
+    *,
+    reads: Optional[int] = None,
+    wait_seconds: Optional[float] = None,
+    trace: Optional[PlaybackTrace] = None,
+) -> bool:
+    """Read back until the device reports ``expected_volume``, re-setting it on each mismatch.
+
+    A single successful ``set_volume`` does not mean the speaker applied it:
+    on 2026-12-21 the post-verify reset to 0 got a 204, yet the next two reads
+    (3–4 s later) still showed 43. Never fails the start: playback is already
+    verified, so the result only goes to the trace.
+    """
+    logger = logging.getLogger('spotify')
+    total = max(1, reads if reads is not None else VOLUME_CONFIRM_READS)
+    wait = wait_seconds if wait_seconds is not None else VOLUME_CONFIRM_WAIT
+    seen: Optional[int] = None
+    for attempt in range(total):
+        time.sleep(wait)
+        try:
+            playback = get_current_playback(token)
+        except Exception as exc:
+            logger.debug("confirm_volume fetch failed: %s", exc)
+            playback = None
+        device_info = (playback or {}).get("device") or {}
+        if device_info.get("id") != device_id:
+            continue
+        seen = device_info.get("volume_percent")
+        if seen == expected_volume:
+            _emit_trace(trace, "volume_confirmed", {"attempt": attempt, "volume": expected_volume})
+            return True
+        if seen is None:
+            continue
+        try:
+            ok = set_volume(token, expected_volume, device_id)
+        except Exception as exc:
+            logger.debug("confirm_volume enforce failed: %s", exc)
+            ok = False
+        _emit_trace(trace, "volume_enforced", {
+            "phase": "confirm",
+            "attempt": attempt,
+            "seen": seen,
+            "volume": expected_volume,
+            "ok": ok,
+        })
+    _emit_trace(trace, "volume_unconfirmed", {"reads": total, "last_seen": seen, "volume": expected_volume})
+    return False
+
+
 def play_with_retry(
     token: str,
     device_id: str,
@@ -2020,7 +2126,10 @@ def play_with_retry(
     ``volume_percent=None`` (the default) plays at the device's current volume;
     only callers that own a volume (alarm, snooze resume, sleep timer) pass one.
     ``enforce_volume`` re-asserts ``volume_percent`` right after ``/play`` and on
-    every verification read that disagrees (see ``_start_playback_on_device``);
+    every verification read that disagrees (see ``_start_playback_on_device``),
+    re-sends it blindly every ``VOLUME_GUARD_INTERVAL`` while verifying
+    (``_VolumeGuard``) and reads it back after verification until the device
+    reports it (``_confirm_volume``);
     ``require_playing`` makes verification accept only ``is_playing`` (see
     ``_verify_playback_state``); ``trace`` observes the sequence for diagnostics.
     """
@@ -2071,14 +2180,24 @@ def play_with_retry(
                 if not started:
                     raise RuntimeError("playback_start_failed")
 
-                if _verify_playback_state(
-                    token,
-                    target_device_id,
-                    playlist_uri,
-                    expected_volume=volume_percent if enforce_volume else None,
-                    require_playing=require_playing,
-                    trace=trace,
-                ):
+                guarded = enforce_volume and volume_percent is not None
+                guard = _VolumeGuard(token, target_device_id, volume_percent).start() if guarded else None
+                try:
+                    verified = _verify_playback_state(
+                        token,
+                        target_device_id,
+                        playlist_uri,
+                        expected_volume=volume_percent if enforce_volume else None,
+                        require_playing=require_playing,
+                        trace=trace,
+                    )
+                    if verified and guarded:
+                        _confirm_volume(token, target_device_id, volume_percent, trace=trace)
+                finally:
+                    if guard is not None:
+                        _emit_trace(trace, "volume_guard", guard.stop())
+
+                if verified:
                     elapsed = time.perf_counter() - start_time
                     _emit_trace(trace, "verified", {
                         "device_id": target_device_id,
@@ -2087,7 +2206,7 @@ def play_with_retry(
                         "elapsed_s": round(elapsed, 3),
                     })
                     try:
-                        if volume_percent is not None and not set_volume(token, volume_percent, target_device_id):
+                        if volume_percent is not None and not guarded and not set_volume(token, volume_percent, target_device_id):
                             logger.debug(
                                 "alarm.start.volume_postcheck_failed",
                                 extra={"device": target_device_id, "volume": volume_percent},

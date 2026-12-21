@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.19] - 2026-12-21
+
+### 🐛 Fixed
+- **A fade-in alarm no longer starts loud.** The bedroom speaker ignores the preset volume and starts the stream at its own last volume (43). That is normally corrected within 1–2 s. On 2026-12-21 Spotify reported no player for ~6 s, and the single reset to 0 got a 204 but did not take effect, so the alarm played ~8 s at 43 before the fade started at 5. The alarm start now re-sends its start volume every 0.5 s while it verifies playback (at most 15 s). After verification it reads the volume back up to 4 times and re-sets it until the speaker reports it. If the volume never takes, the alarm still rings; the probe logs `execute_play_volume_unconfirmed`. Manual play and the sleep timer are unchanged.
+
+### 🔍 Diagnostics
+- New alarm probe events: `execute_play_volume_guard`, `execute_play_volume_confirmed` / `_unconfirmed`, and `execute_play_volume_enforced` with `phase: "confirm"`. The new tuning variables `SPOTIPI_VOLUME_GUARD_*` and `SPOTIPI_VOLUME_CONFIRM_*` are listed in `docs/ENVIRONMENT_VARIABLES.md`.
+
 ## [1.12.18] - 2026-12-18
 
 ### 🐛 Fixed

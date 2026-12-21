@@ -207,6 +207,8 @@ def test_play_with_retry_threads_enforce_and_trace(monkeypatch):
     monkeypatch.setattr(spotify, "_verify_playback_state", fake_verify)
     monkeypatch.setattr(spotify, "ensure_token_valid", lambda *a, **k: "token")
     monkeypatch.setattr(spotify, "set_volume", lambda *a, **k: True)
+    monkeypatch.setattr(spotify, "get_current_playback",
+                        lambda token: {"device": {"id": "dev1", "volume_percent": 0}})
     events = []
     trace = lambda e, d: events.append(e)
 
@@ -215,6 +217,7 @@ def test_play_with_retry_threads_enforce_and_trace(monkeypatch):
     assert seen["start"] == {"enforce_volume": True, "trace": trace}
     assert seen["verify"] == {"expected_volume": 0, "require_playing": False, "trace": trace}
     assert "verified" in events
+    assert events.index("volume_confirmed") < events.index("volume_guard") < events.index("verified")
 
     assert spotify.start_playback("tok", "dev1", "spotify:playlist:p", volume_percent=50) is True
     assert seen["verify"]["expected_volume"] is None
@@ -443,3 +446,88 @@ def test_get_device_id_records_live_or_cache_source(monkeypatch):
     monkeypatch.setattr(spotify, "_load_cached_device_mapping", lambda name: None)
     assert spotify.get_device_id("tok", "Schlafzimmer") is None
     assert spotify.device_lookup_source("Schlafzimmer") == "missing"
+
+
+def test_confirm_volume_resets_until_device_reports_it(monkeypatch):
+    # 2026-12-21 06:00: the reset to 0 got a 204, yet the next reads still
+    # showed 43 — one set_volume is not proof, the read-back is.
+    volumes = []
+    monkeypatch.setattr(spotify, "set_volume", lambda t, v, d=None: volumes.append(v) or True)
+    loud = {"is_playing": True, "device": {"id": "dev1", "volume_percent": 43}}
+    quiet = {"is_playing": True, "device": {"id": "dev1", "volume_percent": 0}}
+    _verify_reads(monkeypatch, [None, loud, loud, quiet])
+    events = []
+    assert spotify._confirm_volume("tok", "dev1", 0, reads=5, wait_seconds=0.2,
+                                   trace=lambda e, d: events.append((e, d))) is True
+    assert volumes == [0, 0]
+    assert [e for e, _ in events] == ["volume_enforced", "volume_enforced", "volume_confirmed"]
+    assert events[0][1]["phase"] == "confirm" and events[0][1]["seen"] == 43
+
+
+def test_confirm_volume_gives_up_without_failing(monkeypatch):
+    monkeypatch.setattr(spotify, "set_volume", lambda *a, **k: True)
+    _verify_reads(monkeypatch, [{"device": {"id": "dev1", "volume_percent": 43}}])
+    events = []
+    assert spotify._confirm_volume("tok", "dev1", 0, reads=2, wait_seconds=0.2,
+                                   trace=lambda e, d: events.append((e, d))) is False
+    assert events[-1] == ("volume_unconfirmed", {"reads": 2, "last_seen": 43, "volume": 0})
+    # Foreign device / empty reads are never "corrected".
+    volumes = []
+    monkeypatch.setattr(spotify, "set_volume", lambda t, v, d=None: volumes.append(v) or True)
+    _verify_reads(monkeypatch, [None, {"device": {"id": "other", "volume_percent": 43}}])
+    assert spotify._confirm_volume("tok", "dev1", 0, reads=3, wait_seconds=0.2) is False
+    assert volumes == []
+
+
+def test_volume_guard_resends_blindly_until_stopped(monkeypatch):
+    sent = []
+    monkeypatch.setattr(spotify, "VOLUME_GUARD_INTERVAL", 0.01)
+    monkeypatch.setattr(spotify, "set_volume", lambda t, v, d=None: sent.append((v, d)) or True)
+    guard = spotify._VolumeGuard("tok", "dev1", 0).start()
+    deadline = time.monotonic() + 2.0
+    while len(sent) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    summary = guard.stop()
+    count = len(sent)
+    assert not guard._thread.is_alive()  # joined: nothing can land after stop()
+    assert count >= 3
+    assert set(sent) == {(0, "dev1")}
+    assert summary["sent"] == count and summary["failed"] == 0 and summary["stuck"] is False
+
+
+def test_volume_guard_stops_at_its_cap(monkeypatch):
+    sent = []
+    monkeypatch.setattr(spotify, "VOLUME_GUARD_INTERVAL", 0.01)
+    monkeypatch.setattr(spotify, "VOLUME_GUARD_MAX_SECONDS", 0.05)
+    monkeypatch.setattr(spotify, "set_volume", lambda *a, **k: sent.append(1) or False)
+    guard = spotify._VolumeGuard("tok", "dev1", 0).start()
+    guard._thread.join(timeout=2.0)
+    assert not guard._thread.is_alive()
+    summary = guard.stop()
+    assert summary["sent"] == summary["failed"] == len(sent)
+
+
+def test_play_with_retry_guard_only_when_enforcing(monkeypatch):
+    guards = []
+
+    class FakeGuard:
+        def __init__(self, token, device_id, volume):
+            guards.append(volume)
+
+        def start(self):
+            return self
+
+        def stop(self):
+            return {}
+
+    monkeypatch.setattr(spotify, "_VolumeGuard", FakeGuard)
+    monkeypatch.setattr(spotify, "_start_playback_on_device", lambda *a, **k: True)
+    monkeypatch.setattr(spotify, "_verify_playback_state", lambda *a, **k: True)
+    monkeypatch.setattr(spotify, "_confirm_volume", lambda *a, **k: True)
+    monkeypatch.setattr(spotify, "ensure_token_valid", lambda *a, **k: "token")
+    monkeypatch.setattr(spotify, "set_volume", lambda *a, **k: True)
+    assert spotify.start_playback("tok", "dev1", "spotify:playlist:p", volume_percent=30) is True
+    assert spotify.start_playback("tok", "dev1", "spotify:playlist:p") is True
+    assert guards == []
+    assert spotify.start_playback("tok", "dev1", "spotify:playlist:p", volume_percent=0, enforce_volume=True) is True
+    assert guards == [0]
