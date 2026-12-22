@@ -129,6 +129,14 @@ SPOTIPI_CORS_ORIGINS=http://spotipi.local,http://localhost:5001
 - **Function:** Comma-separated list of allowed origins for CORS.
 - **Defaults:** If unset, requests from the default host are allowed.
 
+#### **SPOTIPI_ALLOWED_HOSTS** - Additional Host Names
+```bash
+SPOTIPI_ALLOWED_HOSTS=alarm.example.org
+```
+Comma-separated host names SpotiPi may be opened under (protection against DNS rebinding). Not needed for IP addresses, single-label names, `*.local`, `*.lan`, `*.internal`, `*.home.arpa` or the hosts in `SPOTIPI_DEFAULT_HOST` and `SPOTIPI_SPOTIFY_REDIRECT_URI`. Other names (e.g. `pi5.fritz.box`) get `403 invalid_host`.
+
+Behind a reverse proxy, forward the original `Host` header or list the public origin in `SPOTIPI_CORS_ORIGINS`; otherwise saving and playback fail with `403 invalid_origin`.
+
 #### **SPOTIPI_DEFAULT_HOST** - CORS Fallback Host
 ```bash
 SPOTIPI_DEFAULT_HOST=spotipi.local

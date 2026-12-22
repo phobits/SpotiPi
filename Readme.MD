@@ -1,4 +1,4 @@
-# SpotiPi (v1.12.19)
+# SpotiPi (v1.12.20)
 
 Smart Spotify alarm clock and sleep timer for Raspberry Pi.
 
@@ -202,6 +202,7 @@ Notes:
 
 - `SPOTIPI_ADMIN_PASSWORD` or `SPOTIPI_ADMIN_PASSWORD_HASH` enables HTTP Basic auth plus a hardened session cookie for protected routes.
 - `SPOTIPI_TRUST_PRIVATE_NETWORK=1` keeps private/LAN clients usable without auth prompts; set it to `0` if you want strict auth outside loopback.
+- Requests from foreign websites are rejected even on the LAN (`Origin`/`Host` check). IP addresses, single-label names and `*.local`, `*.lan`, `*.internal`, `*.home.arpa` work out of the box; list any other host name in `SPOTIPI_ALLOWED_HOSTS` (comma-separated).
 - Leave `SPOTIPI_TRUST_PROXY_HEADERS=0` unless the app is behind a trusted reverse proxy and `SPOTIPI_TRUSTED_PROXIES` is explicitly set.
 
 Additional runtime and Spotify resilience knobs:

@@ -30,11 +30,14 @@ _PROTECTED_EXACT_PATHS = {
     "/api/spotify/profile",
     "/debug/language",
 }
+# The OAuth callback is deliberately absent: Spotify redirects to it cross-site, and the
+# session-bound `state` parameter already protects it against forged requests.
 _STATEFUL_GET_PATHS = {
     "/api/devices/refresh",
     "/api/settings/spotify/oauth/start",
-    "/api/settings/spotify/oauth/callback",
 }
+# Suffixes that cannot be registered in public DNS, so no attacker can rebind them.
+_LOCAL_HOST_SUFFIXES = (".local", ".lan", ".internal", ".home.arpa", ".localhost")
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
@@ -124,6 +127,45 @@ def is_trusted_local_request(request_obj: Request) -> bool:
     return bool(client_ip.is_loopback or client_ip.is_private or client_ip.is_link_local)
 
 
+def _hostname_of(value: str) -> str:
+    """Return the bare lower-case host name of `host`, `host:port` or a full URL ("" if malformed)."""
+    value = value.strip()
+    try:
+        return (urlparse(value if "://" in value else f"//{value}").hostname or "").rstrip(".")
+    except ValueError:
+        return ""
+
+
+def is_allowed_host(request_obj: Request) -> bool:
+    """Reject foreign Host headers so a DNS-rebinding site cannot pose as SpotiPi.
+
+    IP literals, single-label names (`localhost`, `pi5`) and local-only suffixes are always
+    fine. Any other name must be configured: SPOTIPI_ALLOWED_HOSTS, SPOTIPI_DEFAULT_HOST or
+    the host of SPOTIPI_SPOTIFY_REDIRECT_URI.
+    """
+    hostname = _hostname_of(request_obj.host)
+    if not hostname:
+        return False
+    if _parse_ip(hostname) is not None or "." not in hostname:
+        return True
+    if hostname.endswith(_LOCAL_HOST_SUFFIXES):
+        return True
+
+    configured = os.getenv("SPOTIPI_ALLOWED_HOSTS", "").split(",")
+    configured += [os.getenv("SPOTIPI_DEFAULT_HOST", ""), os.getenv("SPOTIPI_SPOTIFY_REDIRECT_URI", "")]
+    return hostname in {_hostname_of(entry) for entry in configured}
+
+
+def _is_own_origin(origin: str, request_obj: Request) -> bool:
+    # The netloc comparison also covers IPv6 literals, which matches_origin cannot split.
+    try:
+        if urlparse(origin).netloc.lower() == request_obj.host.lower():
+            return True
+    except ValueError:
+        return False
+    return matches_origin(origin, request_obj.host)
+
+
 def matches_origin(origin: str, allowed_entry: str, *, allow_wildcard: bool = True) -> bool:
     """Check if a request origin matches an allowed CORS entry.
 
@@ -143,9 +185,12 @@ def matches_origin(origin: str, allowed_entry: str, *, allow_wildcard: bool = Tr
     if not origin:
         return False
 
-    parsed_origin = urlparse(origin)
-    origin_host = parsed_origin.hostname
-    origin_port = parsed_origin.port or (443 if parsed_origin.scheme == "https" else 80)
+    try:
+        parsed_origin = urlparse(origin)
+        origin_host = parsed_origin.hostname
+        origin_port = parsed_origin.port or (443 if parsed_origin.scheme == "https" else 80)
+    except ValueError:  # malformed header, e.g. "http://[" or a non-numeric port
+        return False
 
     if "://" not in allowed_entry:
         host, _, port = allowed_entry.partition(":")
@@ -334,24 +379,30 @@ def is_same_origin_submission(request_obj: Request) -> bool:
         # Same-origin is always accepted. For cross-origin, require an explicit
         # (non-wildcard) allowlist match: a `*` CORS policy must NOT satisfy the CSRF
         # check, otherwise any site could drive state-changing requests at the device.
-        if matches_origin(origin, request_obj.host):
+        if _is_own_origin(origin, request_obj):
             return True
         return resolve_cors_allow_origin(request_obj, request_origin=origin, allow_wildcard=False) == origin
 
     referer = request_obj.headers.get("Referer")
     if referer:
-        parsed_referer = urlparse(referer)
+        try:
+            parsed_referer = urlparse(referer)
+        except ValueError:
+            return False
         if not parsed_referer.scheme or not parsed_referer.netloc:
             return False
         referer_origin = f"{parsed_referer.scheme}://{parsed_referer.netloc}"
-        if matches_origin(referer_origin, request_obj.host):
+        if _is_own_origin(referer_origin, request_obj):
             return True
         return resolve_cors_allow_origin(request_obj, request_origin=referer_origin, allow_wildcard=False) == referer_origin
 
     if sec_fetch_site in {"same-origin", "same-site", "none"}:
         return True
 
+    # No browser metadata at all: a CLI/script. Browsers always send Origin on cross-site POSTs.
     if is_loopback_request(request_obj):
+        return True
+    if trusted_private_network_enabled() and is_trusted_local_request(request_obj):
         return True
 
     return bool(request_obj.authorization)

@@ -64,7 +64,7 @@ def api_alarm_execute():
         return api_response(True, data={"executed": True}, message=result.message or "Alarm executed")
 
     log_structured(logger, logging.ERROR, "Alarm execution failed",
-                  message=result.message, error_code=result.error_code,
+                  error_message=result.message, error_code=result.error_code,
                   endpoint="/api/alarm/execute")
     return api_response(
         False,

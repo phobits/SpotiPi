@@ -585,15 +585,15 @@ def api_settings_spotify_oauth_start():
 @rate_limit("default")
 def api_settings_spotify_oauth_callback():
     """Handle Spotify OAuth callback and persist refresh token in runtime secrets."""
-    auth_error = request.args.get("error")
-    if auth_error:
-        session["error_message"] = f"Spotify OAuth error: {auth_error}"
-        return redirect(url_for("main.settings_page"))
-
     incoming_state = request.args.get("state")
     expected_state = session.pop(_SPOTIFY_OAUTH_STATE_KEY, None)
     if not incoming_state or incoming_state != expected_state:
         session["error_message"] = "Invalid OAuth state. Please retry Spotify connection."
+        return redirect(url_for("main.settings_page"))
+
+    auth_error = request.args.get("error")
+    if auth_error:
+        session["error_message"] = f"Spotify OAuth error: {auth_error}"
         return redirect(url_for("main.settings_page"))
 
     code = request.args.get("code")

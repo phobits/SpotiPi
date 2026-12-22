@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 
+import pytest
 from flask import request
 
 from src.utils.rate_limiting import RateLimitRule, SimpleRateLimiter
@@ -213,3 +214,94 @@ def test_rate_limiter_can_trust_configured_proxy_headers(app, monkeypatch):
     assert first.is_blocked is False
     assert second.is_blocked is False
     assert third.is_blocked is False
+
+
+_LAN = {"REMOTE_ADDR": "192.168.1.50"}
+
+
+@pytest.mark.parametrize("origin", ["https://evil.example", "http://pi5.local:8090", "null", "http://[", "http://x:abc"])
+def test_trusted_lan_client_cannot_be_driven_by_foreign_origin(client, origin):
+    """LAN trust skips the admin login, not the CSRF check."""
+    response = client.post(
+        "/api/settings/cache/clear",
+        base_url="http://pi5.local:5000",
+        headers={"Origin": origin},
+        environ_overrides=_LAN,
+    )
+
+    assert response.status_code == 403
+    assert response.get_json()["error_code"] == "invalid_origin"
+
+
+@pytest.mark.parametrize("host", ["pi5.local:5000", "192.168.1.10:5000", "[fd00::1]:5000"])
+def test_trusted_lan_client_same_origin_post_is_allowed(client, host):
+    response = client.post(
+        "/api/rate-limiting/reset",
+        base_url=f"http://{host}",
+        headers={"Origin": f"http://{host}"},
+        environ_overrides=_LAN,
+    )
+
+    assert response.status_code == 200
+
+
+def test_trusted_lan_script_without_origin_is_allowed(client):
+    response = client.post("/api/rate-limiting/reset", environ_overrides=_LAN)
+
+    assert response.status_code == 200
+
+
+def test_oauth_callback_accepts_cross_site_redirect_from_spotify(client):
+    """Spotify redirects here cross-site; the handler's own state check must decide."""
+    response = client.get(
+        "/api/settings/spotify/oauth/callback?state=forged&error=attacker-text",
+        headers={"Referer": "https://accounts.spotify.com/", "Sec-Fetch-Site": "cross-site"},
+        environ_overrides=_LAN,
+    )
+
+    assert response.status_code == 302
+    with client.session_transaction() as sess:
+        assert "Invalid OAuth state" in sess["error_message"]
+
+
+@pytest.mark.parametrize("host", ["evil.example:5000", "pi5.local.evil.example", "192.168.1.10.evil.example"])
+def test_foreign_host_header_is_rejected(client, host):
+    response = client.get("/api/settings/spotify", base_url=f"http://{host}", environ_overrides=_LAN)
+
+    assert response.status_code == 403
+    assert response.get_json()["error_code"] == "invalid_host"
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1:5000", "pi5", "pi5.local:5000", "PI5.local", "[::1]:5000"])
+def test_local_host_names_are_accepted(client, host):
+    assert client.get("/healthz", base_url=f"http://{host}").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("SPOTIPI_ALLOWED_HOSTS", "other.example.org, alarm.example.org"),
+        ("SPOTIPI_ALLOWED_HOSTS", "Alarm.example.org:5000"),
+        ("SPOTIPI_DEFAULT_HOST", "http://alarm.example.org:5000"),
+        ("SPOTIPI_SPOTIFY_REDIRECT_URI", "https://alarm.example.org/api/settings/spotify/oauth/callback"),
+    ],
+)
+def test_configured_host_name_is_accepted(client, monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+
+    assert client.get("/healthz", base_url="http://alarm.example.org").status_code == 200
+
+
+def test_failed_manual_alarm_reports_reason_instead_of_crashing(client, monkeypatch):
+    from src.routes import alarm
+    from src.services import ServiceResult
+
+    class _FailingAlarm:
+        def execute_alarm_now(self):
+            return ServiceResult(success=False, message="no device", error_code="execution_failed")
+
+    monkeypatch.setattr(alarm, "get_service", lambda _name: _FailingAlarm())
+    response = client.post("/api/alarm/execute", environ_overrides=_LAN)
+
+    assert response.status_code == 400
+    assert response.get_json()["message"] == "no device"

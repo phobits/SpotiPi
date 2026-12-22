@@ -31,6 +31,7 @@ from .utils.request_security import (
     authenticate_admin_request,
     get_admin_realm,
     has_admin_auth_config,
+    is_allowed_host,
     is_loopback_request,
     is_protected_request,
     is_same_origin_submission,
@@ -214,14 +215,22 @@ def _register_request_hooks(app: Flask) -> None:
 
     @app.before_request
     def _enforce_request_security():
-        """Apply auth and same-origin protections before route handlers run."""
+        """Apply host, auth and same-origin protections before route handlers run."""
+        if not is_allowed_host(request):
+            return api_response(
+                False,
+                message="Unknown host name. Add it to SPOTIPI_ALLOWED_HOSTS to allow it.",
+                status=403,
+                error_code="invalid_host",
+            )
+
         if request.method == 'OPTIONS':
             return None
 
-        if is_protected_request(request):
-            if trusted_private_network_enabled() and is_trusted_local_request(request):
-                return None
-
+        # LAN trust replaces the admin login only. The same-origin check below still applies:
+        # a foreign website opened in a LAN browser also arrives from a LAN address.
+        lan_trusted = trusted_private_network_enabled() and is_trusted_local_request(request)
+        if is_protected_request(request) and not lan_trusted:
             if has_admin_auth_config():
                 if not authenticate_admin_request(request):
                     status_code = 401 if should_send_basic_auth_challenge(request) else 403

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.20] - 2026-12-22
+
+### 🔒 Security
+- **A foreign website can no longer control SpotiPi through a browser on the LAN.** LAN trust skipped the same-origin (CSRF) check along with the admin login, so any page opened at home could change the alarm or disconnect Spotify. The check now applies to LAN clients too. LAN use without a login and scripts without an `Origin` header keep working.
+- **Unknown host names are rejected (`403 invalid_host`) to stop DNS rebinding.** IP addresses, single-label names, `*.local`, `*.lan`, `*.internal` and `*.home.arpa` work as before. **If you open SpotiPi under another name (e.g. `pi5.fritz.box`), add it to the new `SPOTIPI_ALLOWED_HOSTS`.** Behind a reverse proxy, forward the original `Host` header or list the public origin in `SPOTIPI_CORS_ORIGINS`.
+- The Spotify OAuth callback validates `state` before anything else, so a forged link cannot put its own text into the error message.
+
+### 🐛 Fixed
+- `POST /api/alarm/execute` returns the failure reason again instead of crashing with a 500 when the alarm cannot start.
+- A malformed `Origin` or `Referer` header is rejected with 403 instead of causing a server error.
+
 ## [1.12.19] - 2026-12-21
 
 ### 🐛 Fixed
