@@ -7,7 +7,7 @@ async function gotoWithBootstrapOverride(page, overrideBootstrap, { go = true } 
   await page.route("**/*", async (route, request) => {
     const url = new URL(request.url());
     if (request.resourceType() !== "document" || url.pathname !== "/") {
-      await route.continue();
+      await route.fallback();
       return;
     }
 
@@ -122,7 +122,9 @@ test("settings surface exposes Spotify credential controls", async ({ page }) =>
   await expect(page.locator("#spotify-client-id")).toBeVisible();
   await expect(page.locator("#spotify-client-secret")).toBeVisible();
   await expect(page.locator("#spotify-refresh-token")).toBeVisible();
-  await expect(page.getByRole("button", { name: /connect spotify|mit spotify verbinden/i })).toBeVisible();
+  await expect(
+    page.locator("#settings-sheet").getByRole("button", { name: /connect spotify|mit spotify verbinden/i })
+  ).toBeVisible();
 });
 
 test("alarm flow opens from the primary action card", async ({ page }) => {
@@ -175,9 +177,17 @@ test("alarm sheet surfaces recently picked playlists from localStorage", async (
   await page.getByTestId("alarm-card").click();
   await expect(page.getByTestId("alarm-sheet")).toBeVisible();
 
+  await page.getByTestId("music-row").click();
+
   const recents = page.locator('#alarm-sheet [data-testid="library-recents"]');
   await expect(recents).toBeVisible();
   await expect(recents).toContainText("Wake Up Mix");
+
+  // Escape leaves the music view first and only then closes the sheet.
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("alarm-sheet")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#alarm-sheet")).toBeHidden();
 });
 
 test("alarm weekday picker sends selected weekdays to the backend", async ({ page }) => {
@@ -227,22 +237,20 @@ test("alarm weekday picker sends selected weekdays to the backend", async ({ pag
   const picker = page.locator("#alarm-sheet .weekday-picker");
   await expect(picker).toBeVisible();
 
-  // Preset "Weekdays" -> Monday..Friday.
-  await picker.getByRole("button", { name: /weekdays|werktags/i }).click();
+  // The label sums up the selection; no days means a single-use alarm.
+  await expect(picker).toContainText(/once|einmal/i);
+  for (const day of [/^(Mo|Mon)$/, /^(Di|Tue)$/, /^(Mi|Wed)$/, /^(Do|Thu)$/, /^(Fr|Fri)$/]) {
+    await picker.locator(".weekday-chip", { hasText: day }).click();
+  }
   await expect.poll(() => savedWeekdays).toEqual([0, 1, 2, 3, 4]);
-  await expect(
-    picker.getByRole("button", { name: /weekdays|werktags/i })
-  ).toHaveAttribute("aria-pressed", "true");
+  await expect(picker).toContainText(/weekdays|werktags/i);
 
-  // Toggling Saturday adds day 5 to the selection.
-  await picker.locator(".weekday-chip", { hasText: /^(Sa|Sat)$/ }).click();
+  const saturday = picker.locator(".weekday-chip", { hasText: /^(Sa|Sat)$/ });
+  await saturday.click();
   await expect.poll(() => savedWeekdays).toEqual([0, 1, 2, 3, 4, 5]);
-
-  // Tapping the active "Daily" preset clears back to a single-use alarm.
-  await picker.getByRole("button", { name: /^(daily|täglich)$/i }).click();
-  await expect.poll(() => savedWeekdays).toEqual([0, 1, 2, 3, 4, 5, 6]);
-  await picker.getByRole("button", { name: /^(daily|täglich)$/i }).click();
-  await expect.poll(() => savedWeekdays).toEqual([]);
+  await expect(saturday).toHaveAttribute("aria-pressed", "true");
+  await saturday.click();
+  await expect.poll(() => savedWeekdays).toEqual([0, 1, 2, 3, 4]);
 });
 
 test("alarm card inline toggle saves enabled state without opening the sheet", async ({ page }) => {
@@ -499,7 +507,7 @@ test("library picker supports keyboard tab switching and offline retry state", a
   await expect(offlineCard).toContainText(/offline|offline-modus/i);
 });
 
-test("search tab does not refetch unchanged query on unrelated rerenders", async ({ page }) => {
+test("search does not refetch unchanged query on unrelated rerenders", async ({ page }) => {
   let searchCalls = 0;
 
   await page.route("**/api/music-search**", async (route) => {
@@ -537,14 +545,11 @@ test("search tab does not refetch unchanged query on unrelated rerenders", async
   await page.getByTestId("play-card").click();
   await expect(page.locator("#play-sheet")).toBeVisible();
 
-  const searchTab = page.locator("#library-tab-search");
-  await searchTab.click();
-  await expect(searchTab).toHaveAttribute("aria-selected", "true");
-  await page.waitForTimeout(350);
   const searchInput = page.locator("#play-sheet input[type='search']");
   await searchInput.fill("red ho");
 
   await expect.poll(() => searchCalls, { timeout: 10000 }).toBe(1);
+  await expect(page.locator("#play-sheet .library-results")).toContainText("Can't Stop");
   await page.waitForTimeout(2600);
 
   expect(searchCalls).toBe(1);
@@ -600,7 +605,7 @@ test("player keeps idle copy when playback snapshot is stale but already hydrate
 
   const playerCard = page.getByTestId("player-card");
   await expect(playerCard).not.toContainText(/spotify is waking up|spotify wacht auf/i);
-  await expect(playerCard).toContainText(/ready to play|bereit zum abspielen|no active playback|keine aktive wiedergabe/i);
+  await expect(playerCard).toContainText(/nothing playing|gerade läuft nichts/i);
 });
 
 test("player shows waking copy only during initial playback hydration", async ({ page }) => {
@@ -640,6 +645,9 @@ test("player shows dummy cover when no artwork is available", async ({ page }) =
 });
 
 test("player shows track artwork when image is available", async ({ page }) => {
+  await page.route("https://example.com/cover.jpg", (route) =>
+    route.fulfill({ path: "static/icons/icon-pwa-dark-192.png" })
+  );
   await gotoWithDashboardOverride(page, (dashboard) => ({
     ...dashboard,
     playback_status: "ready",
@@ -656,4 +664,136 @@ test("player shows track artwork when image is available", async ({ page }) => {
 
   await expect(page.getByTestId("player-fallback-artwork")).toHaveCount(0);
   await expect(page.locator("[data-testid='player-card'] .player-artwork img")).toBeVisible();
+});
+
+test("play and pause are reachable on a phone without scrolling", async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 852 });
+  await gotoWithDashboardOverride(page, (dashboard) => ({
+    ...dashboard,
+    playback_status: "ready",
+    alarm: { ...dashboard.alarm, enabled: true, time: "06:00", weekdays: [] },
+    playback: { current_track: { name: "Demo Track", artist: "Demo Artist" }, is_playing: true }
+  }));
+
+  const pause = page.getByRole("button", { name: "Pause", exact: true });
+  await expect(pause).toBeInViewport({ ratio: 1 });
+});
+
+test("alarm cover comes from Spotify when this browser has never picked the playlist", async ({ page }) => {
+  const uri = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M";
+  const requested = [];
+  await page.route("**/cover.png", (route) => route.fulfill({ path: "static/icons/icon-pwa-dark-192.png" }));
+  await page.route("**/api/artwork**", async (route, request) => {
+    requested.push(new URL(request.url()).searchParams.get("uri"));
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ success: true, data: { uri, image_url: "/cover.png" } })
+    });
+  });
+  await gotoWithDashboardOverride(page, (dashboard) => ({
+    ...dashboard,
+    alarm: { ...dashboard.alarm, enabled: true, time: "06:00", playlist_uri: uri, playlist_name: "Morning" }
+  }));
+
+  await expect(page.locator("img.alarm-hero-cover")).toHaveAttribute("src", /cover\.png$/);
+  expect(requested).toEqual([uri]);
+});
+
+test("night line shows only within twelve hours before the alarm", async ({ page }) => {
+  await page.clock.install({ time: new Date(2026, 11, 22, 20, 14) });
+  await gotoWithDashboardOverride(page, (dashboard) => ({
+    ...dashboard,
+    alarm: { ...dashboard.alarm, enabled: true, time: "06:00", weekdays: [0, 1, 2, 3, 4] }
+  }));
+
+  const card = page.getByTestId("alarm-card");
+  await expect(card).toContainText(/9 (h|Std) 46 (min|Min)/);
+  await expect(page.getByTestId("night-line")).toBeVisible();
+
+  // Friday evening: the next weekday alarm is on Monday.
+  await page.clock.setFixedTime(new Date(2026, 11, 25, 20, 0));
+  await page.reload();
+  await expect(card).toContainText(/(on|am) (Monday|Montag)/);
+  await expect(page.getByTestId("night-line")).toHaveCount(0);
+});
+
+test("dashboard and sheets have no serious accessibility issues", async ({ page }) => {
+  for (const [trigger, sheet] of [
+    ["alarm-card", "#alarm-sheet"],
+    ["play-card", "#play-sheet"],
+    ["settings-trigger", "#settings-sheet"]
+  ]) {
+    await page.goto("/");
+    await page.getByTestId(trigger).click();
+    await expect(page.locator(sheet)).toBeVisible();
+    await page.waitForTimeout(400);
+    const results = await new AxeBuilder({ page }).include(sheet).analyze();
+    const blocking = results.violations.filter((violation) => ["serious", "critical"].includes(violation.impact || ""));
+    expect(blocking.map((violation) => `${sheet} ${violation.id}: ${violation.nodes[0].html}`)).toEqual([]);
+  }
+});
+
+test("playback without a track (podcast) can still be paused", async ({ page }) => {
+  await gotoWithDashboardOverride(page, (dashboard) => ({
+    ...dashboard,
+    playback_status: "ready",
+    playback: { current_track: null, is_playing: true, device: { id: "d1", name: "Radio", volume_percent: 30 } }
+  }));
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeEnabled();
+  await expect(page.getByTestId("player-card")).not.toContainText(/nothing playing|gerade läuft nichts/i);
+});
+
+test("search covers the whole library and hides hits of the previous query", async ({ page }) => {
+  await page.route("**/api/music-library/sections**", (route, request) => {
+    const section = new URL(request.url()).searchParams.get("sections");
+    const items = section === "albums" ? [{ uri: "spotify:album:1", name: "Queen Live", type: "album" }] : [];
+    return route.fulfill({ json: { success: true, data: { [section]: items } } });
+  });
+  await page.route("**/api/music-search**", async (route, request) => {
+    if (new URL(request.url()).searchParams.get("q") !== "queen") {
+      await route.fulfill({ status: 500, json: { success: false, message: "boom" } });
+      return;
+    }
+    const tracks = [{ uri: "spotify:track:1", name: "Queen Song", type: "track" }];
+    await route.fulfill({ json: { success: true, data: { results: { tracks } } } });
+  });
+
+  await page.goto("/");
+  await page.getByTestId("play-card").click();
+  const results = page.locator("#play-sheet .library-results");
+  const search = page.locator("#play-sheet input[type='search']");
+  await search.fill("queen");
+  await expect(results).toContainText("Queen Live");
+  await expect(results).toContainText("Queen Song");
+  await search.fill("metallica");
+  await expect(results).not.toContainText("Queen");
+  await expect(results).toContainText("boom");
+  await expect(results).not.toContainText("Queen");
+});
+
+test("cover falls back once when both image addresses fail", async ({ page }) => {
+  let requests = 0;
+  await page.route("**/broken-*.png", (route) => {
+    requests += 1;
+    return route.abort();
+  });
+  const uri = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M";
+  await page.addInitScript((value) => {
+    window.localStorage.setItem(
+      "spotipi.recents.alarm",
+      JSON.stringify({ v: 1, items: [{ uri: value, name: "Mix", image_url: "/broken-a.png", type: "playlist", picked_at: Date.now() }] })
+    );
+  }, uri);
+  await page.route("**/api/artwork**", (route) =>
+    route.fulfill({ json: { success: true, data: { uri, image_url: "/broken-b.png" } } })
+  );
+  await gotoWithDashboardOverride(page, (dashboard) => ({
+    ...dashboard,
+    alarm: { ...dashboard.alarm, enabled: true, time: "06:00", playlist_uri: uri }
+  }));
+  await expect.poll(() => requests).toBe(2);
+  await page.waitForTimeout(500);
+  expect(requests).toBe(2);
+  await expect(page.locator(".alarm-hero-cover.artwork-fallback")).toBeVisible();
 });

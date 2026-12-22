@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-22
+
+### ✨ Changed
+- **New dashboard.** The phone shows the alarm and the player on one screen: a large wake time, a countdown and a line for the last 12 hours before the alarm. With nothing playing, "Choose music" is the only main action. The desktop uses the same order, alarm left and player right.
+- **The alarm sheet fits on one page.** Music opens inside the same sheet with a back button (Escape goes back first). The "Daily" and "Weekdays" presets are gone; the heading sums up the selected days.
+- **Music picker:** the search field covers the library and the Spotify catalog, so the separate search tab is gone, and "Recent" comes first. In the play sheet, tapping an item starts it.
+- **Settings:** the Spotify credentials are collapsed and open by themselves when the connection is missing.
+- Flat surfaces, the system font, at least 13 px text and one accent colour: green means "on" or "playing". The status bar of the installed app follows the theme.
+
+### 🐛 Fixed
+- **The alarm shows its original Spotify cover in every browser.** The cover used to come from that browser's own history. The new `GET /api/artwork?uri=` looks up the current image.
+
 ## [1.12.20] - 2026-12-22
 
 ### 🔒 Security

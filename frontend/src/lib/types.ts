@@ -313,6 +313,8 @@ export interface CollectionState {
   status: AsyncStatus;
   items: LibraryItem[];
   errorMessage?: string;
+  /** Only for the catalog search: the query these items answer. */
+  query?: string;
 }
 
 export interface ArtistDrilldown {

@@ -2383,6 +2383,90 @@ def _get_track_total_cached(token: str, uri: str, kind: str) -> int:
         pass
     return 0
 
+
+# Playlist cover URLs from Spotify are short-lived, so the artwork of a saved URI is
+# resolved on demand instead of being persisted. "No artwork" answers are cached too,
+# otherwise a deleted playlist would cost one Spotify request per dashboard load.
+# Small in-memory cache like _track_total_cache: the shared cache layer persists to disk,
+# which short-lived URLs are not worth on the Pi's SD card.
+_ARTWORK_CACHE_MAX = 64
+_ARTWORK_TTL = 6 * 3600.0  # seconds
+_ARTWORK_ENDPOINTS = {
+    "playlist": "playlists/{id}/images",
+    "album": "albums/{id}",
+    "artist": "artists/{id}",
+    "track": "tracks/{id}",
+}
+_ARTWORK_URI_RE = re.compile(r"spotify:(playlist|album|artist|track):([A-Za-z0-9]{22})")
+_artwork_cache: "OrderedDict[str, Tuple[Optional[str], float]]" = OrderedDict()
+_artwork_cache_lock = threading.Lock()
+
+
+class ArtworkUnavailableError(Exception):
+    """Spotify could not answer right now; the artwork may still exist."""
+
+
+def is_artwork_uri(uri: str) -> bool:
+    """Whether the URI names a Spotify item that can have cover artwork."""
+    return bool(_ARTWORK_URI_RE.fullmatch(uri or ""))
+
+
+def get_artwork_url(token: str, uri: str) -> Optional[str]:
+    """Return the current Spotify cover URL for a playlist, album, artist or track.
+
+    Args:
+        token: Spotify access token
+        uri: Spotify URI, e.g. ``spotify:playlist:<id>``
+
+    Returns:
+        Optional[str]: Image URL, or None when Spotify has no artwork for the item
+
+    Raises:
+        ArtworkUnavailableError: On rate limits, outages and other temporary failures
+    """
+    match = _ARTWORK_URI_RE.fullmatch(uri or "")
+    if not match:
+        return None
+
+    now = time.time()
+    with _artwork_cache_lock:
+        cached = _artwork_cache.get(uri)
+        if cached is not None:
+            if now - cached[1] < _ARTWORK_TTL:
+                _artwork_cache.move_to_end(uri)
+                return cached[0]
+            del _artwork_cache[uri]
+
+    kind, item_id = match.groups()
+    try:
+        response = _spotify_request(
+            "GET",
+            f"https://api.spotify.com/v1/{_ARTWORK_ENDPOINTS[kind].format(id=item_id)}",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=8,
+        )
+        if response.status_code == 200:
+            payload = response.json()
+            if kind == "track":
+                payload = payload.get("album") or {}
+            images = payload if kind == "playlist" else payload.get("images")
+            image_url = _pick_image_url(images)
+        elif response.status_code == 404:
+            image_url = None
+        else:
+            raise ArtworkUnavailableError(f"HTTP {response.status_code}")
+    except Exception as exc:
+        logging.getLogger("app").warning("Artwork lookup failed for %s: %s", kind, exc)
+        raise ArtworkUnavailableError(str(exc)) from exc
+
+    with _artwork_cache_lock:
+        _artwork_cache[uri] = (image_url, time.time())
+        _artwork_cache.move_to_end(uri)
+        while len(_artwork_cache) > _ARTWORK_CACHE_MAX:
+            _artwork_cache.popitem(last=False)
+    return image_url
+
+
 def stop_playback(token: str, device_id: Optional[str] = None) -> bool:
     """Stop Spotify playback.
     

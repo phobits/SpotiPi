@@ -318,7 +318,8 @@ export function useLibraryData({
           ...current,
           search: {
             status: items.length ? "ready" : "empty",
-            items
+            items,
+            query: trimmed
           }
         }));
         return;

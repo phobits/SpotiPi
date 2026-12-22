@@ -8,11 +8,12 @@ from typing import Any, Dict, List, Optional
 
 from flask import Blueprint, Response, redirect, request, url_for
 
-from ..api.spotify import (SpotifyScopeError, get_access_token, get_artist_albums,
+from ..api.spotify import (ArtworkUnavailableError, SpotifyScopeError, get_access_token, get_artist_albums,
+                           get_artwork_url,
                            get_followed_artists, get_recently_played_tracks,
                            get_playlists, get_saved_albums,
                            get_user_saved_tracks, get_user_library,
-                           get_user_top_items, search_items)
+                           get_user_top_items, is_artwork_uri, search_items)
 from ..utils.cache_migration import get_cache_migration_layer
 from ..utils.library_utils import compute_library_hash, prepare_library_payload
 from ..utils.rate_limiting import rate_limit
@@ -312,6 +313,26 @@ def api_music_search():
             status=500,
             error_code="music_search_failed",
         )
+
+
+@music_bp.route("/api/artwork")
+@api_error_handler
+@rate_limit("spotify_api")
+def api_artwork():
+    """Resolve the current Spotify cover for a saved playlist, album, artist or track URI."""
+    uri = (request.args.get("uri") or "").strip()
+    if not is_artwork_uri(uri):
+        return api_response(False, message="Unsupported Spotify URI", status=400, error_code="invalid_uri")
+
+    token = get_access_token()
+    if not token:
+        return api_response(False, message=t_api("auth_required", request), status=401, error_code="auth_required")
+
+    try:
+        image_url = get_artwork_url(token, uri)
+    except ArtworkUnavailableError:
+        return api_response(False, message=t_api("spotify_unavailable", request), status=503, error_code="spotify_unavailable")
+    return api_response(True, data={"uri": uri, "image_url": image_url})
 
 
 @music_bp.route("/api/artist-top-tracks/<artist_id>")

@@ -20,6 +20,10 @@ export function useTheme(): UseThemeResult {
   });
 
   useEffect(() => {
+    // Keep the status bar of the installed app in the page colour.
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", oledTheme ? "#000000" : "#0c0f16");
     if (oledTheme) {
       document.documentElement.dataset.theme = "oled";
       window.localStorage.setItem("theme", "oled");

@@ -35,7 +35,7 @@ Test browsers:
 - Set time, device, playlist, volume and save.
 - The sheet auto-saves on change (no explicit save button); confirm changes persist after refresh.
 - Pick the speaker via the custom device dropdown (not a native `<select>`).
-- Repeat / weekday picker: select individual day chips, and the "Daily" / "Weekdays" presets; an empty selection means a one-time alarm. Verify the chosen days persist after refresh and survive a save.
+- Repeat / weekday picker: select individual day chips; the heading sums them up ("Weekdays"), an empty selection means a one-time alarm. Verify the chosen days persist after refresh and survive a save.
 - Enable/disable alarm from config mode.
 - Enable/disable alarm from active mode.
 - Verify timer/status updates after save and after refresh.

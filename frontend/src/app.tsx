@@ -1,8 +1,11 @@
 /** @jsxImportSource preact */
 import { Fragment } from "preact";
 import type { JSX } from "preact";
-import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 
+import { Artwork } from "./components/Artwork";
+import { NightLine } from "./components/NightLine";
+import { describeAlarmDay, minutesUntil, nextAlarmDate } from "./lib/alarm_time";
 import { getJson, patchJson, postForm, postJson } from "./lib/api";
 import { useDashboardPolling } from "./hooks/useDashboardPolling";
 import { useLibraryData } from "./hooks/useLibraryData";
@@ -19,7 +22,6 @@ import type {
   ArtistDrilldown,
   AsyncStatus,
   CollectionState,
-  DashboardData,
   LibraryItem,
   LibrarySection,
   PlayFormState,
@@ -42,7 +44,9 @@ import {
   toPrimaryFlowSnapshot
 } from "./lib/view_models";
 
-const LIBRARY_SECTIONS: LibrarySection[] = ["playlists", "albums", "tracks", "artists", "recent", "top", "search"];
+// Catalog search is not a tab: typing in the search field covers it.
+const LIBRARY_SECTIONS: LibrarySection[] = ["recent", "playlists", "albums", "artists", "tracks", "top"];
+const SEARCHED_SECTIONS: LibrarySection[] = ["playlists", "albums", "artists"];
 const DURATION_OPTIONS = SLEEP_DURATION_PRESETS;
 const LAST_DEVICE_STORAGE_KEY = "spotipi.last_device_id";
 const FOCUSABLE_SELECTOR = [
@@ -89,25 +93,22 @@ type TranslateFn = (
 ) => string;
 
 const ICONS: Record<string, string> = {
-  alarm: "M12 3a7 7 0 0 0-7 7v4.6l-1.8 2.4A1 1 0 0 0 4 19h16a1 1 0 0 0 .8-1.6L19 14.6V10a7 7 0 0 0-7-7Zm0 18a2.3 2.3 0 0 0 2.2-1.7H9.8A2.3 2.3 0 0 0 12 21Z",
   sleep: "M13.5 2.2a8.9 8.9 0 1 0 8.3 12.2A9.8 9.8 0 0 1 13.5 2.2Z",
   play: "M8 6.2v11.6a1 1 0 0 0 1.5.9l8.8-5.8a1 1 0 0 0 0-1.8L9.5 5.3a1 1 0 0 0-1.5.9Z",
   pause: "M7 5h4v14H7zm6 0h4v14h-4z",
-  next: "M6.5 7.1v9.8l7-4.9-7-4.9Zm8.4 0H17v9.8h-2.1zm3.6 0h2v9.8h-2z",
-  previous: "M17.5 7.1v9.8l-7-4.9 7-4.9Zm-8.4 0H7v9.8h2.1zm-5.1 0h2v9.8h-2z",
+  next: "M5 6v12l9-6-9-6Zm11 0h2.6v12H16V6Z",
+  previous: "M19 6v12l-9-6 9-6ZM5.4 6H8v12H5.4V6Z",
   settings: "M19.4 13a7.7 7.7 0 0 0 .1-1l2-1.5-1.8-3.1-2.4.8a7.8 7.8 0 0 0-1.7-1l-.3-2.5H8.7l-.3 2.5a7.8 7.8 0 0 0-1.7 1l-2.4-.8-1.8 3.1 2 1.5a7.7 7.7 0 0 0 0 2l-2 1.5 1.8 3.1 2.4-.8a7.8 7.8 0 0 0 1.7 1l.3 2.5h6.6l.3-2.5a7.8 7.8 0 0 0 1.7-1l2.4.8 1.8-3.1-2-1.5ZM12 15.2A3.2 3.2 0 1 1 12 8.8a3.2 3.2 0 0 1 0 6.4Z",
-  library: "M8 5.6v10.1a3.4 3.4 0 1 0 2 3V9.8h8v-4.2H8Z",
   volume: "M4 9.5v5h3.2L11 18V6L7.2 9.5H4Zm10.7-2.8v2.2a3.8 3.8 0 0 1 0 6.2v2.2a5.9 5.9 0 0 0 0-10.6Zm2.9-2.7v2.1a7.7 7.7 0 0 1 0 11.8V20a9.8 9.8 0 0 0 0-16Z",
   note: "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6Z",
-  device: "M5 4h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-5l2 3H8l2-3H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z",
-  refresh: "M18.4 8A7 7 0 1 0 19 12h-2a5 5 0 1 1-1.4-3.5L13 11h7V4l-1.6 4Z",
   close: "M6.7 5.3 12 10.6l5.3-5.3 1.4 1.4L13.4 12l5.3 5.3-1.4 1.4L12 13.4l-5.3 5.3-1.4-1.4L10.6 12 5.3 6.7l1.4-1.4Z",
   check: "M9.5 16.2 5.3 12l1.4-1.4 2.8 2.8 7.8-7.8 1.4 1.4-9.2 9.2Z",
   eye: "M12 5c-5 0-9 4-10 7 1 3 5 7 10 7s9-4 10-7c-1-3-5-7-10-7Zm0 11a4 4 0 1 1 0-8 4 4 0 0 1 0 8Zm0-2.2a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6Z",
   "eye-off":
     "m4.8 4 14.4 16-1.4 1.4-2.7-3A12.5 12.5 0 0 1 12 19c-5 0-9-4-10-7 .7-2 2.3-4 4.7-5.6L3.4 2.6 4.8 4Zm8.7 9.7-3.3-3.6a2 2 0 0 0 3.3 3.6ZM12 5c5 0 9 4 10 7-.5 1.3-1.4 2.8-2.9 4.1l-1.4-1.6A9.6 9.6 0 0 0 20 12c-1-2.3-4.2-5-8-5-1 0-1.9.2-2.7.4L7.8 5.8A12.2 12.2 0 0 1 12 5Zm-.2 2.8a4 4 0 0 1 4 4c0 .5-.1 1-.3 1.4l-1.6-1.7a2.1 2.1 0 0 0-2-2l-1.7-1.8c.5-.1 1-.2 1.6-.2Z",
-  lightning: "M13 2 5 13h5l-1 9 8-11h-5l1-9Z",
-  arrow: "m8 5 8 7-8 7V5Z",
+  forward: "m9 5.5 1.4-1.4L18.3 12l-7.9 7.9L9 18.5l6.5-6.5L9 5.5Z",
+  back: "m15 5.5-1.4-1.4L5.7 12l7.9 7.9 1.4-1.4L8.5 12 15 5.5Z",
+  search: "M10.5 4a6.5 6.5 0 1 0 4 11.6l4.4 4.4 1.4-1.4-4.4-4.4A6.5 6.5 0 0 0 10.5 4Zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Z",
   chevron: "M12 15.4 4.6 8 6 6.6l6 6 6-6 1.4 1.4L12 15.4Z",
   spotify: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm4.5 14.5a.7.7 0 0 1-1 .2c-2.7-1.7-6.1-2.1-10-.9a.7.7 0 1 1-.4-1.4c4.3-1.3 8.1-.9 11.2 1.1.3.2.4.7.2 1Zm1.4-3a.9.9 0 0 1-1.2.3c-3.1-1.9-7.8-2.5-11.5-1.2a.9.9 0 0 1-.6-1.7c4.3-1.4 9.5-.8 13.1 1.4.4.3.6.8.2 1.2Zm.1-3.2C14.2 8.1 8 7.8 4.8 8.8A1 1 0 0 1 4.2 7c3.8-1.2 10.7-.9 14.8 1.7a1 1 0 1 1-1 1.6Z"
 };
@@ -141,23 +142,6 @@ function createTranslator(
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
-}
-
-function normalizeImageUrl(candidate: string | null | undefined): string | null {
-  if (typeof candidate !== "string" || !candidate.trim()) {
-    return null;
-  }
-
-  try {
-    const parsed = new URL(candidate, window.location.origin);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-      return parsed.href;
-    }
-  } catch {
-    return null;
-  }
-
-  return null;
 }
 
 function isValidTimeInput(value: string): boolean {
@@ -225,15 +209,21 @@ function formatTimeLabel(value: string, language: string): string {
 function formatDateTime(now: Date, language: string): { date: string; time: string } {
   return {
     date: new Intl.DateTimeFormat(language, {
-      weekday: "short",
-      month: "short",
+      weekday: "long",
+      month: "long",
       day: "numeric"
     }).format(now),
-    time: new Intl.DateTimeFormat(language, {
-      hour: "2-digit",
-      minute: "2-digit"
-    }).format(now)
+    time: `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`
   };
+}
+
+function formatAlarmCountdown(minutes: number, language: string): string {
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (hours === 0) {
+    return localized(language, `${rest} min`, `${rest} Min`);
+  }
+  return localized(language, `${hours} h ${rest} min`, `${hours} Std ${rest} Min`);
 }
 
 function formatCountdown(value: number | undefined, language: string): string {
@@ -325,13 +315,33 @@ function icon(name: string, className = "icon"): JSX.Element {
   );
 }
 
-interface StatusPillProps {
-  tone: "success" | "warning" | "muted" | "danger";
+interface VolumeSliderProps {
   label: string;
+  value: number;
+  onInput: (value: number) => void;
+  onCommit?: (value: number) => void;
 }
 
-function StatusPill({ tone, label }: StatusPillProps) {
-  return <span class={`status-pill status-pill-${tone}`}>{label}</span>;
+function VolumeSlider({ label, value, onInput, onCommit }: VolumeSliderProps) {
+  return (
+    <div class="volume-slider">
+      {icon("volume")}
+      <input
+        type="range"
+        min="0"
+        max="100"
+        value={value}
+        style={`--value:${value}%`}
+        aria-label={label}
+        onInput={(event) => onInput(Number((event.currentTarget as HTMLInputElement).value))}
+        // `change` fires on commit for mouse, touch AND keyboard. The committed value is
+        // passed on explicitly: on keyboard, `input` and `change` fire synchronously before
+        // Preact flushes state, so reading the form state there would save the old value.
+        onChange={onCommit ? (event) => onCommit(Number((event.currentTarget as HTMLInputElement).value)) : undefined}
+      />
+      <span class="volume-slider-value">{value} %</span>
+    </div>
+  );
 }
 
 interface ToastStackProps {
@@ -373,22 +383,25 @@ function ToastStack({ items, onDismiss, dismissLabel }: ToastStackProps) {
 interface SheetProps {
   id: string;
   title: string;
-  subtitle?: string;
   open: boolean;
   onClose: () => void;
   closeLabel: string;
-  variant?: "default" | "settings";
+  /** Set while a sub-view is shown: adds a back button, and Escape goes back first. */
+  onBack?: () => void;
+  backLabel?: string;
   children: JSX.Element;
 }
 
-function Sheet({ id, title, subtitle, open, onClose, closeLabel, variant = "default", children }: SheetProps) {
+function Sheet({ id, title, open, onClose, closeLabel, onBack, backLabel, children }: SheetProps) {
   const dialogRef = useRef<HTMLElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
-  const onCloseRef = useRef(onClose);
+  const onEscapeRef = useRef(onClose);
+  const inSubView = Boolean(onBack);
 
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
+  // Layout effect: Escape right after a view change must already see the new view.
+  useLayoutEffect(() => {
+    onEscapeRef.current = onBack || onClose;
+  }, [onBack, onClose]);
 
   useEffect(() => {
     if (!open) {
@@ -402,18 +415,14 @@ function Sheet({ id, title, subtitle, open, onClose, closeLabel, variant = "defa
       return;
     }
 
-    const initialTarget =
-      dialog.querySelector<HTMLElement>("[data-sheet-initial-focus]") || getFocusableElements(dialog)[0];
-    if (initialTarget) {
-      initialTarget.focus();
-    } else {
-      dialog.focus();
-    }
+    // Focus the dialog itself: screen readers announce its title, and no control
+    // lights up (or opens the time picker) before the user asked for it.
+    dialog.focus();
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onCloseRef.current();
+        onEscapeRef.current();
         return;
       }
 
@@ -454,6 +463,14 @@ function Sheet({ id, title, subtitle, open, onClose, closeLabel, variant = "defa
     };
   }, [open]);
 
+  // The control that switched the view is gone, so keep focus inside the dialog.
+  // Runs after the effect above, which has to remember the opener first.
+  useEffect(() => {
+    if (open && dialogRef.current && !dialogRef.current.contains(document.activeElement)) {
+      dialogRef.current.focus();
+    }
+  }, [open, inSubView]);
+
   if (!open) {
     return null;
   }
@@ -463,7 +480,7 @@ function Sheet({ id, title, subtitle, open, onClose, closeLabel, variant = "defa
       <section
         id={id}
         ref={dialogRef}
-        class={`sheet sheet-${variant}`}
+        class="sheet"
         role="dialog"
         aria-modal="true"
         aria-labelledby={`${id}-title`}
@@ -471,16 +488,17 @@ function Sheet({ id, title, subtitle, open, onClose, closeLabel, variant = "defa
         onClick={(event) => event.stopPropagation()}
       >
         <header class="sheet-header">
-          <div>
-            <p class="sheet-eyebrow">SpotiPi</p>
-            <h2 id={`${id}-title`}>{title}</h2>
-            {subtitle ? <p class="sheet-subtitle">{subtitle}</p> : null}
-          </div>
+          {onBack ? (
+            <button type="button" class="icon-button" aria-label={backLabel} onClick={onBack}>
+              {icon("back")}
+            </button>
+          ) : null}
+          <h2 id={`${id}-title`}>{title}</h2>
           <button type="button" class="icon-button" aria-label={closeLabel} onClick={onClose}>
             {icon("close")}
           </button>
         </header>
-        <div class="sheet-body">{children}</div>
+        <div class="sheet-body" key={inSubView ? "sub" : "main"}>{children}</div>
       </section>
     </div>
   );
@@ -554,8 +572,6 @@ interface WeekdayPickerProps {
 
 function WeekdayPicker({ value, language, onChange }: WeekdayPickerProps) {
   const selected = new Set(value);
-  const isDaily = sameWeekdaySet(value, WEEKDAYS_PRESET_DAILY);
-  const isWorkdays = sameWeekdaySet(value, WEEKDAYS_PRESET_WORKDAYS);
   const summary = formatWeekdaySummary(value, language);
 
   function toggleDay(day: number) {
@@ -565,52 +581,30 @@ function WeekdayPicker({ value, language, onChange }: WeekdayPickerProps) {
     onChange(next);
   }
 
-  function applyPreset(preset: number[]) {
-    // Tapping the active preset clears it back to a single-use alarm.
-    onChange(sameWeekdaySet(value, preset) ? [] : [...preset]);
-  }
-
   return (
-    <div class="weekday-picker">
-      <div class="field-label-row">
-        <label class="field-label">{localized(language, "Repeat", "Wiederholen")}</label>
-        <strong>{summary}</strong>
+    <section class="weekday-picker">
+      <h3 class="group-title">
+        {localized(language, "Repeat", "Wiederholen")}: <span>{summary}</span>
+      </h3>
+      <div class="group">
+        <div class="weekday-chips" role="group" aria-label={localized(language, "Repeat on weekdays", "An Wochentagen wiederholen")}>
+          {WEEKDAY_ORDER.map((day) => {
+            const active = selected.has(day);
+            return (
+              <button
+                key={day}
+                type="button"
+                class={`weekday-chip ${active ? "is-active" : ""}`}
+                aria-pressed={active}
+                onClick={() => toggleDay(day)}
+              >
+                {weekdayShortLabel(day, language)}
+              </button>
+            );
+          })}
+        </div>
       </div>
-      <div class="weekday-chips" role="group" aria-label={localized(language, "Repeat on weekdays", "An Wochentagen wiederholen")}>
-        {WEEKDAY_ORDER.map((day) => {
-          const active = selected.has(day);
-          return (
-            <button
-              key={day}
-              type="button"
-              class={`weekday-chip ${active ? "is-active" : ""}`}
-              aria-pressed={active}
-              onClick={() => toggleDay(day)}
-            >
-              {weekdayShortLabel(day, language)}
-            </button>
-          );
-        })}
-      </div>
-      <div class="weekday-presets">
-        <button
-          type="button"
-          class={`weekday-preset ${isDaily ? "is-active" : ""}`}
-          aria-pressed={isDaily}
-          onClick={() => applyPreset(WEEKDAYS_PRESET_DAILY)}
-        >
-          {localized(language, "Daily", "Täglich")}
-        </button>
-        <button
-          type="button"
-          class={`weekday-preset ${isWorkdays ? "is-active" : ""}`}
-          aria-pressed={isWorkdays}
-          onClick={() => applyPreset(WEEKDAYS_PRESET_WORKDAYS)}
-        >
-          {localized(language, "Weekdays", "Werktags")}
-        </button>
-      </div>
-    </div>
+    </section>
   );
 }
 
@@ -618,6 +612,8 @@ interface DevicePickerProps {
   title: string;
   devices: SpotifyDevice[];
   selectedKey: string;
+  /** Saved speaker name, shown even while Spotify does not list the speaker. */
+  savedName?: string;
   status: string;
   offline: boolean;
   onSelect: (device: SpotifyDevice) => void;
@@ -626,21 +622,26 @@ interface DevicePickerProps {
   language: string;
 }
 
-interface CustomSelectOption {
+interface SelectOption {
   value: string;
   label: string;
+  meta?: string;
 }
 
-interface CustomSelectProps {
+interface SelectRowProps {
+  label: string;
   value: string;
-  options: CustomSelectOption[];
+  valueLabel?: string;
+  options: SelectOption[];
   onChange: (value: string) => void;
   id?: string;
+  emptyMessage?: string;
+  action?: { label: string; onClick: () => void };
 }
 
 /**
  * Shared keyboard + dismissal behaviour for the custom listbox dropdowns
- * (CustomSelect, DevicePicker). The markup already advertised role="listbox"/
+ * (SelectRow). The markup already advertised role="listbox"/
  * "option" but implemented none of the listbox keyboard contract, so keyboard /
  * screen-reader users could open the list but not dismiss it (only mousedown-outside
  * closed it). This adds: Escape to close with focus returned to the trigger,
@@ -760,7 +761,8 @@ function useListboxDropdown() {
   };
 }
 
-function CustomSelect({ value, options, onChange, id }: CustomSelectProps) {
+/** Settings-style row: label left, current value right, options in a popover list. */
+function SelectRow({ label, value, valueLabel, options, onChange, id, emptyMessage, action }: SelectRowProps) {
   const {
     open,
     setOpen,
@@ -774,46 +776,57 @@ function CustomSelect({ value, options, onChange, id }: CustomSelectProps) {
     handleTriggerMouseDown,
   } = useListboxDropdown();
 
-  const selected = options.find((o) => o.value === value);
+  const selected = options.find((option) => option.value === value);
 
   return (
     <div class="device-dropdown" ref={containerRef} id={id} onFocusOut={handleFocusOut}>
       <button
         ref={triggerRef}
         type="button"
-        class={`field-input device-dropdown-trigger ${open ? "is-open" : ""}`}
+        class="row device-dropdown-trigger"
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={handleTriggerKeyDown}
         onMouseDown={handleTriggerMouseDown}
       >
-        <span>{selected?.label ?? value}</span>
-        <span class={`device-dropdown-chevron ${open ? "is-open" : ""}`}>
-          {icon("chevron")}
-        </span>
+        <span class="row-label">{label}</span>
+        <span class="row-value">{valueLabel ?? selected?.label ?? value}</span>
+        <span class={`row-chevron ${open ? "is-open" : ""}`}>{icon("chevron")}</span>
       </button>
       {open ? (
-        <div class="device-dropdown-list" role="listbox" onKeyDown={handleListKeyDown} onMouseDown={suppressFocusSteal}>
-          {options.map((opt) => {
-            const isSelected = opt.value === value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                role="option"
-                aria-selected={isSelected}
-                class={`device-dropdown-option ${isSelected ? "is-selected" : ""}`}
-                onClick={() => {
-                  onChange(opt.value);
-                  close(true);
-                }}
-              >
-                <span class="device-dropdown-option-name">{opt.label}</span>
-                {isSelected ? icon("check", "icon device-dropdown-check") : null}
-              </button>
-            );
-          })}
+        <div class="device-dropdown-list" onKeyDown={handleListKeyDown} onMouseDown={suppressFocusSteal}>
+          {options.length > 0 ? (
+            <div role="listbox" aria-label={label}>
+              {options.map((option) => {
+                const isSelected = option.value === value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    class="device-dropdown-option"
+                    onClick={() => {
+                      onChange(option.value);
+                      close(true);
+                    }}
+                  >
+                    <span class="device-dropdown-option-name">{option.label}</span>
+                    {option.meta ? <span class="device-dropdown-option-meta">{option.meta}</span> : null}
+                    {isSelected ? icon("check") : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p class="device-dropdown-empty">{emptyMessage}</p>
+          )}
+          {action ? (
+            <button type="button" class="device-dropdown-action" onClick={action.onClick}>
+              {action.label}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -824,6 +837,7 @@ function DevicePicker({
   title,
   devices,
   selectedKey,
+  savedName,
   status,
   offline,
   onSelect,
@@ -831,19 +845,6 @@ function DevicePicker({
   t,
   language
 }: DevicePickerProps) {
-  const {
-    open,
-    setOpen,
-    close,
-    containerRef,
-    triggerRef,
-    handleListKeyDown,
-    handleTriggerKeyDown,
-    handleFocusOut,
-    suppressFocusSteal,
-    handleTriggerMouseDown,
-  } = useListboxDropdown();
-
   const emptyMessage = offline
     ? t("status_offline", localized(language, "Offline mode", "Offline-Modus"))
     : status === "auth_required"
@@ -854,84 +855,31 @@ function DevicePicker({
           ? t("speaker_error", localized(language, "Error loading speakers", "Fehler beim Laden der Lautsprecher"))
           : t("no_devices_found", localized(language, "No speakers found", "Keine Lautsprecher gefunden"));
 
-  const selectedDevice = devices.find(
-    (d) => d.id === selectedKey || d.name === selectedKey
-  );
+  const keyOf = (device: SpotifyDevice) => device.id || device.name;
+  const selectedDevice = devices.find((device) => device.id === selectedKey || device.name === selectedKey);
 
   return (
-    <div class="field-group">
-      <label class="field-label">{title}</label>
-      {devices.length === 0 ? (
-        <div class="state-card state-card-muted">
-          <p>{emptyMessage}</p>
-        </div>
-      ) : (
-        <div class="device-select-row" ref={containerRef} onFocusOut={handleFocusOut}>
-          <div class="device-dropdown">
-            <button
-              ref={triggerRef}
-              type="button"
-              class={`field-input device-dropdown-trigger ${open ? "is-open" : ""}`}
-              aria-haspopup="listbox"
-              aria-expanded={open}
-              onClick={() => setOpen((v) => !v)}
-              onKeyDown={handleTriggerKeyDown}
-              onMouseDown={handleTriggerMouseDown}
-            >
-              <span class={selectedDevice ? "" : "device-dropdown-placeholder"}>
-                {selectedDevice
-                  ? selectedDevice.name
-                  : localized(language, "Choose a speaker", "Lautsprecher wählen")}
-              </span>
-              {selectedDevice?.is_active ? (
-                <span class="device-dropdown-active-dot" />
-              ) : null}
-              <span class={`device-dropdown-chevron ${open ? "is-open" : ""}`}>
-                {icon("chevron")}
-              </span>
-            </button>
-            {open ? (
-              <div class="device-dropdown-list" role="listbox" onKeyDown={handleListKeyDown} onMouseDown={suppressFocusSteal}>
-                {devices.map((device) => {
-                  const key = device.id || device.name;
-                  const isSelected =
-                    device.id === selectedKey || device.name === selectedKey;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      role="option"
-                      aria-selected={isSelected}
-                      class={`device-dropdown-option ${isSelected ? "is-selected" : ""}`}
-                      onClick={() => {
-                        onSelect(device);
-                        close(true);
-                      }}
-                    >
-                      <span class="device-dropdown-option-name">{device.name}</span>
-                      {device.is_active ? (
-                        <span class="device-dropdown-option-meta">
-                          {localized(language, "active", "aktiv")}
-                        </span>
-                      ) : null}
-                      {isSelected ? icon("check", "icon device-dropdown-check") : null}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-          </div>
-          <button
-            type="button"
-            class="icon-button"
-            aria-label={localized(language, "Refresh speakers", "Lautsprecher aktualisieren")}
-            onClick={onRefresh}
-          >
-            {icon("refresh")}
-          </button>
-        </div>
-      )}
-    </div>
+    <SelectRow
+      label={title}
+      value={selectedDevice ? keyOf(selectedDevice) : ""}
+      valueLabel={selectedDevice?.name || savedName || localized(language, "Choose", "Wählen")}
+      options={devices.map((device) => ({
+        value: keyOf(device),
+        label: device.name,
+        meta: device.is_active ? localized(language, "active", "aktiv") : undefined
+      }))}
+      onChange={(key) => {
+        const device = devices.find((candidate) => keyOf(candidate) === key);
+        if (device) {
+          onSelect(device);
+        }
+      }}
+      emptyMessage={emptyMessage}
+      action={{
+        label: localized(language, "Search for speakers again", "Lautsprecher neu suchen"),
+        onClick: onRefresh
+      }}
+    />
   );
 }
 
@@ -981,39 +929,35 @@ function LibraryPicker({
   language
 }: LibraryPickerProps) {
   const [query, setQuery] = useState("");
+  const trimmedQuery = query.trim();
+  const isSearching = trimmedQuery.length > 0;
   const [visibleCount, setVisibleCount] = useState(LIBRARY_PAGE_SIZE);
   const searchDebounceRef = useRef<number | null>(null);
   const lastSearchRequestRef = useRef<string | null>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
+  const viewKey = `${currentSection}|${artistDrilldown.artist?.uri ?? ""}`;
+  const queryViewRef = useRef(viewKey);
 
+  // Clear the query on a view change only, not on mount: that would drop fast typing.
   useEffect(() => {
-    setQuery("");
-  }, [currentSection, artistDrilldown.artist?.uri]);
+    if (queryViewRef.current !== viewKey) {
+      queryViewRef.current = viewKey;
+      setQuery("");
+    }
+  }, [viewKey]);
 
   useEffect(() => {
     setVisibleCount(LIBRARY_PAGE_SIZE);
   }, [currentSection, query, artistDrilldown.artist?.uri]);
 
   useEffect(() => {
-    if (currentSection !== "search") {
-      if (searchDebounceRef.current) {
-        window.clearTimeout(searchDebounceRef.current);
-      }
-      lastSearchRequestRef.current = null;
+    if (lastSearchRequestRef.current === trimmedQuery || (!trimmedQuery && lastSearchRequestRef.current === null)) {
       return;
     }
 
-    const normalizedQuery = query.trim();
-    if (lastSearchRequestRef.current === normalizedQuery) {
-      return;
-    }
-
-    if (searchDebounceRef.current) {
-      window.clearTimeout(searchDebounceRef.current);
-    }
     searchDebounceRef.current = window.setTimeout(() => {
-      lastSearchRequestRef.current = normalizedQuery;
-      void onSearchCatalog(query);
+      lastSearchRequestRef.current = trimmedQuery;
+      onSearchCatalog(trimmedQuery);
     }, 300);
 
     return () => {
@@ -1021,7 +965,14 @@ function LibraryPicker({
         window.clearTimeout(searchDebounceRef.current);
       }
     };
-  }, [currentSection, onSearchCatalog, query]);
+  }, [onSearchCatalog, trimmedQuery]);
+
+  // Search covers the whole library, not just the tab that happens to be open.
+  useEffect(() => {
+    if (enabled && isSearching) {
+      SEARCHED_SECTIONS.forEach(onEnsureSection);
+    }
+  }, [enabled, isSearching]);
 
   if (!enabled) {
     return (
@@ -1046,34 +997,45 @@ function LibraryPicker({
         }
       : collections[currentSection];
 
-  const filteredItems =
-    currentSection === "search"
-      ? currentCollection.items
-      : currentCollection.items.filter((item) => {
-          const haystack = `${item.name} ${item.artist || ""}`.toLowerCase();
-          return haystack.includes(query.toLowerCase());
-        });
+  const searchPool = new Map<string, LibraryItem>();
+  if (isSearching) {
+    [currentCollection, ...LIBRARY_SECTIONS.map((section) => collections[section])].forEach((collection) =>
+      collection.items.forEach((item) => searchPool.has(item.uri) || searchPool.set(item.uri, item))
+    );
+  }
+  const filteredItems = isSearching
+    ? [...searchPool.values()].filter((item) =>
+        `${item.name} ${item.artist || ""}`.toLowerCase().includes(trimmedQuery.toLowerCase())
+      )
+    : currentCollection.items;
+  const visibleItems = filteredItems.slice(0, visibleCount);
+  const hasMoreItems = visibleCount < filteredItems.length;
 
-  const visibleItems =
-    currentSection === "search" ? filteredItems : filteredItems.slice(0, visibleCount);
-  const hasMoreItems = currentSection !== "search" && visibleCount < filteredItems.length;
-
-  const currentSectionIndex = Math.max(0, LIBRARY_SECTIONS.indexOf(currentSection));
-  const resultRegionId = `library-results-${currentSection}`;
-  const showOfflineState = offline || currentCollection.status === "offline";
-  const searchGroupOrder: Array<{ type: string; label: string }> = [
-    { type: "track", label: localized(language, "Tracks", "Titel") },
-    { type: "album", label: localized(language, "Albums", "Alben") },
-    { type: "artist", label: localized(language, "Artists", "Künstler") },
-    { type: "playlist", label: localized(language, "Playlists", "Playlists") }
-  ];
-
-  const groupedSearchItems = searchGroupOrder
-    .map((group) => ({
-      ...group,
-      items: filteredItems.filter((item) => item.type === group.type)
-    }))
-    .filter((group) => group.items.length > 0);
+  const catalog = collections.search;
+  const searchesCatalog = isSearching && trimmedQuery.length >= 3;
+  const shownCollection = searchesCatalog ? catalog : currentCollection;
+  // Hits of an earlier query must never be tappable under a new one.
+  const catalogIsCurrent = catalog.status === "ready" && catalog.query === trimmedQuery;
+  const catalogIsStale =
+    searchesCatalog && ["idle", "ready", "empty"].includes(catalog.status) && catalog.query !== trimmedQuery;
+  const resultRegionId = "library-results";
+  const showOfflineState = offline || shownCollection.status === "offline";
+  const localUris = new Set(filteredItems.map((item) => item.uri));
+  const catalogGroups =
+    searchesCatalog && catalogIsCurrent
+      ? [
+          { type: "track", label: localized(language, "Songs on Spotify", "Songs auf Spotify") },
+          { type: "album", label: localized(language, "Albums on Spotify", "Alben auf Spotify") },
+          { type: "artist", label: localized(language, "Artists on Spotify", "Künstler auf Spotify") },
+          { type: "playlist", label: localized(language, "Playlists on Spotify", "Playlists auf Spotify") }
+        ]
+          .map((group) => ({
+            ...group,
+            items: catalog.items.filter((item) => item.type === group.type && !localUris.has(item.uri))
+          }))
+          .filter((group) => group.items.length > 0)
+      : [];
+  const showRecents = recents.length > 0 && currentSection === "recent" && !isSearching;
 
   useEffect(() => {
     if (!hasMoreItems) {
@@ -1112,9 +1074,7 @@ function LibraryPicker({
 
   function activateSection(section: LibrarySection) {
     onSectionChange(section);
-    if (section !== "search") {
-      onEnsureSection(section);
-    }
+    onEnsureSection(section);
   }
 
   function handleTabKeyNavigation(
@@ -1142,45 +1102,44 @@ function LibraryPicker({
     document.getElementById(`library-tab-${nextSection}`)?.focus();
   }
 
-  function renderLibraryRow(item: LibraryItem, keySuffix = "") {
+  function renderLibraryRow(item: LibraryItem, keySuffix = "", resolveArtwork = false) {
     const selected = selectedUri === item.uri;
-    const isArtistRoot = currentSection === "artists" && !artistDrilldown.artist;
+    // Artists from the library open their albums; catalog hits are picked directly.
+    const isArtistRoot =
+      currentSection === "artists" &&
+      !artistDrilldown.artist &&
+      !keySuffix &&
+      item.uri.startsWith("spotify:artist:");
     const showActionButton = Boolean(onQuickPlay);
     const showInlineArtistArrow = isArtistRoot && !showActionButton;
-    const safeImageUrl = normalizeImageUrl(item.image_url);
-    const meta = item.artist
+    const meta = isArtistRoot
+      ? localized(language, "Artist", "Künstler")
+      : item.artist
       ? item.artist
       : item.track_count
         ? localized(language, `${item.track_count} tracks`, `${item.track_count} Titel`)
         : item.type || "";
 
     return (
-      <div key={`${item.uri}-${item.type || "item"}-${keySuffix}`} class={`library-row ${selected ? "is-selected" : ""}`}>
+      <div key={`${item.uri}-${item.type || "item"}-${keySuffix}`} class={`row library-row ${selected ? "is-selected" : ""}`}>
         <button
           type="button"
           class="library-row-main"
           aria-pressed={selected}
           onClick={() => (isArtistRoot ? onOpenArtist(item) : onSelect(item))}
         >
-          {safeImageUrl ? (
-            <img
-              class="library-artwork"
-              src={safeImageUrl}
-              alt=""
-              loading="lazy"
-              referrerPolicy="no-referrer"
-            />
-          ) : (
-            <span class="artwork-fallback artwork-fallback-compact" aria-hidden="true">
-              {icon("library")}
-            </span>
-          )}
+          <Artwork
+            class="library-artwork"
+            src={item.image_url}
+            uri={resolveArtwork ? item.uri : undefined}
+            fallback={icon("note")}
+          />
           <span class="library-row-copy">
             <span class="library-row-title">{item.name}</span>
             <span class="library-row-meta">{meta}</span>
           </span>
-          {selected && !isArtistRoot ? icon("check", "icon icon-check") : null}
-          {showInlineArtistArrow ? icon("arrow", "icon icon-muted") : null}
+          {selected && !isArtistRoot ? icon("check") : null}
+          {showInlineArtistArrow ? icon("forward", "icon icon-muted") : null}
         </button>
         {showActionButton ? (
           <button
@@ -1201,66 +1160,52 @@ function LibraryPicker({
               onQuickPlay?.(item);
             }}
           >
-            {isArtistRoot ? icon("arrow") : icon("play")}
+            {isArtistRoot ? icon("forward") : icon("play")}
           </button>
         ) : null}
       </div>
     );
   }
 
+  const sectionLabels: Record<LibrarySection, string> = {
+    recent: localized(language, "Recent", "Zuletzt"),
+    playlists: t("playlists", "Playlists"),
+    albums: t("albums", localized(language, "Albums", "Alben")),
+    artists: t("artists", localized(language, "Artists", "Künstler")),
+    tracks: t("songs", "Songs"),
+    top: "Top",
+    search: localized(language, "Search", "Suche")
+  };
+  const isLoading = catalogIsStale || shownCollection.status === "loading" || shownCollection.status === "pending";
+  const isSettled = shownCollection.status === "ready" || shownCollection.status === "empty";
+  const hasResults = filteredItems.length > 0 || catalogGroups.length > 0;
+
   return (
-    <div class="field-group">
-      <label class="field-label">
-        {localized(language, "Choose music", "Musik auswählen")}
+    <div class="library-picker" data-testid="library-picker">
+      <label class="search-field">
+        {icon("search")}
+        <input
+          type="search"
+          aria-label={localized(language, "Search music", "Musik suchen")}
+          placeholder={localized(language, "Song, artist or playlist", "Titel, Künstler oder Playlist")}
+          value={query}
+          onInput={(event) => setQuery((event.currentTarget as HTMLInputElement).value)}
+        />
       </label>
-      <div class="library-picker" data-testid="library-picker">
-        {recents.length > 0 && currentSection !== "search" && !artistDrilldown.artist ? (
-          <section class="library-recents" data-testid="library-recents" aria-label={localized(language, "Recently picked", "Zuletzt gewählt")}>
-            <span class="library-recents-heading">
-              {localized(language, "Recently picked", "Zuletzt gewählt")}
-            </span>
-            <div class="library-recents-strip">
-              {recents.map((entry) => {
-                const safeImageUrl = normalizeImageUrl(entry.image_url);
-                const isSelected = selectedUri === entry.uri;
-                return (
-                  <button
-                    key={`recent-${entry.uri}`}
-                    type="button"
-                    class={`library-recent-chip ${isSelected ? "is-selected" : ""}`}
-                    aria-pressed={isSelected}
-                    onClick={() => onSelect({
-                      uri: entry.uri,
-                      name: entry.name,
-                      image_url: entry.image_url,
-                      type: entry.type
-                    })}
-                  >
-                    {safeImageUrl ? (
-                      <img
-                        class="library-artwork"
-                        src={safeImageUrl}
-                        alt=""
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                      />
-                    ) : (
-                      <span class="artwork-fallback artwork-fallback-compact" aria-hidden="true">
-                        {icon("library")}
-                      </span>
-                    )}
-                    <span class="library-recent-chip-copy">
-                      <span class="library-recent-chip-title">{entry.name}</span>
-                      <span class="library-recent-chip-meta">{entry.meta}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        ) : null}
-        <div class="section-tabs" role="tablist" aria-label={localized(language, "Music sections", "Musikbereiche")}>
-          {LIBRARY_SECTIONS.map((section) => {
+
+      {artistDrilldown.artist && !isSearching ? (
+        <button type="button" class="back-row" onClick={onCloseArtist}>
+          {icon("back")}
+          <span>{artistDrilldown.artist.name}</span>
+        </button>
+      ) : (
+        <div
+          class="section-tabs"
+          role="tablist"
+          aria-label={localized(language, "Music sections", "Musikbereiche")}
+          hidden={isSearching}
+        >
+          {LIBRARY_SECTIONS.map((section, index) => {
             const active = section === currentSection;
             return (
               <button
@@ -1273,120 +1218,102 @@ function LibraryPicker({
                 aria-controls={resultRegionId}
                 tabIndex={active ? 0 : -1}
                 onClick={() => activateSection(section)}
-                onKeyDown={(event) => handleTabKeyNavigation(event, LIBRARY_SECTIONS.indexOf(section))}
+                onKeyDown={(event) => handleTabKeyNavigation(event, index)}
               >
-                {section === "playlists"
-                  ? t("playlists", localized(language, "Playlists", "Playlists"))
-                  : section === "albums"
-                    ? t("albums", localized(language, "Albums", "Alben"))
-                    : section === "tracks"
-                      ? t("songs", localized(language, "Songs", "Songs"))
-                      : section === "artists"
-                        ? t("artists", localized(language, "Artists", "Künstler"))
-                        : section === "recent"
-                          ? localized(language, "Recent", "Zuletzt")
-                          : section === "top"
-                            ? localized(language, "Top", "Top")
-                            : localized(language, "Search", "Suche")}
+                {sectionLabels[section]}
               </button>
             );
           })}
         </div>
+      )}
 
-        {currentSection === "artists" && artistDrilldown.artist ? (
-          <button type="button" class="ghost-button" onClick={onCloseArtist}>
-            {icon("arrow")}
-            <span>{localized(language, "Back to artists", "Zurück zu Künstlern")}</span>
-          </button>
+      <div
+        id={resultRegionId}
+        class="library-results"
+        role={isSearching ? "region" : "tabpanel"}
+        aria-label={isSearching ? localized(language, "Search results", "Suchergebnisse") : sectionLabels[currentSection]}
+      >
+        {showRecents ? (
+          <section data-testid="library-recents">
+            <h3 class="group-title">{localized(language, "Recently picked", "Zuletzt gewählt")}</h3>
+            <div class="group">
+              {recents.map((entry) =>
+                renderLibraryRow(
+                  {
+                    uri: entry.uri,
+                    name: entry.name,
+                    image_url: entry.image_url,
+                    type: entry.type,
+                    artist: entry.meta
+                  },
+                  "recent",
+                  true
+                )
+              )}
+            </div>
+          </section>
         ) : null}
 
-        <input
-          type="search"
-          class="field-input"
-          aria-label={localized(language, "Search music", "Musik suchen")}
-          placeholder={t(
-            currentSection === "search" ? "search_music" : "playlist_search_placeholder",
-            currentSection === "search"
-              ? localized(language, "Search Spotify catalog...", "Spotify-Katalog durchsuchen...")
-              : localized(language, "Search music...", "Musik suchen...")
-          )}
-          value={query}
-          onInput={(event) => setQuery((event.currentTarget as HTMLInputElement).value)}
-        />
-
-        {currentSection === "search" && query.trim().length > 0 && query.trim().length < 3 ? (
-          <div class="state-card state-card-muted">
-            <p>{localized(language, "Type at least 3 characters.", "Mindestens 3 Zeichen eingeben.")}</p>
-          </div>
+        {filteredItems.length > 0 && (isSearching || !showOfflineState) ? (
+          <section>
+            {isSearching ? (
+              <h3 class="group-title">{localized(language, "In your library", "In deiner Bibliothek")}</h3>
+            ) : currentSection === "recent" ? (
+              <h3 class="group-title">{localized(language, "Recently played", "Zuletzt gehört")}</h3>
+            ) : null}
+            <div class="group">{visibleItems.map((item) => renderLibraryRow(item))}</div>
+            {hasMoreItems ? <div ref={sentinelRef} class="library-list-sentinel" aria-hidden="true" /> : null}
+          </section>
         ) : null}
+
+        {catalogGroups.map((group) => (
+          <section key={group.type}>
+            <h3 class="group-title">{group.label}</h3>
+            <div class="group">{group.items.map((item) => renderLibraryRow(item, group.type))}</div>
+          </section>
+        ))}
 
         {showOfflineState ? (
-          <div class="state-card state-card-muted">
+          <div class="state-card">
             <p>{localized(language, "Offline mode. Music list is unavailable.", "Offline-Modus. Musikliste ist nicht verfügbar.")}</p>
             <button
               type="button"
-              class="ghost-button"
+              class="secondary-button"
               onClick={() => {
-                if (currentSection === "search") {
-                  onSearchCatalog(query, true);
+                if (isSearching) {
+                  onSearchCatalog(trimmedQuery, true);
                   return;
                 }
                 onRetrySection(currentSection);
               }}
             >
-              {icon("refresh")}
-              <span>{localized(language, "Retry", "Erneut versuchen")}</span>
+              {localized(language, "Retry", "Erneut versuchen")}
             </button>
           </div>
-        ) : null}
-
-        {!showOfflineState && (currentCollection.status === "loading" || currentCollection.status === "pending") ? (
-          <div class="state-card state-card-muted">
+        ) : isLoading ? (
+          <div class="state-card">
             <p>{t("loading_music", localized(language, "Loading music...", "Musik wird geladen..."))}</p>
           </div>
-        ) : null}
-
-        {!showOfflineState && currentCollection.status === "auth_required" ? (
+        ) : shownCollection.status === "auth_required" ? (
           <div class="state-card state-card-danger">
             <p>{t("status_auth_required", localized(language, "Spotify sign-in required", "Spotify-Anmeldung erforderlich"))}</p>
           </div>
-        ) : null}
-
-        {!showOfflineState && currentCollection.status === "error" ? (
+        ) : shownCollection.status === "error" ? (
           <div class="state-card state-card-danger">
-            <p>{currentCollection.errorMessage || t("spotify_unavailable", localized(language, "Spotify unavailable", "Spotify nicht verfügbar"))}</p>
+            <p>{shownCollection.errorMessage || t("spotify_unavailable", localized(language, "Spotify unavailable", "Spotify nicht verfügbar"))}</p>
           </div>
-        ) : null}
-
-        {!showOfflineState && (currentCollection.status === "ready" || currentCollection.status === "empty") ? (
-          filteredItems.length === 0 ? (
-            <div class="state-card state-card-muted">
-              <p>{t("playlist_no_results", localized(language, "No music found", "Keine Musik gefunden"))}</p>
-            </div>
-          ) : (
-            <div
-              id={resultRegionId}
-              class="library-list"
-              role="tabpanel"
-              aria-labelledby={`library-tab-${LIBRARY_SECTIONS[currentSectionIndex]}`}
-            >
-              {currentSection === "search"
-                ? groupedSearchItems.map((group) => (
-                    <Fragment key={group.type}>
-                      <p class="library-search-heading">{group.label}</p>
-                      {group.items.map((item) => renderLibraryRow(item, group.type))}
-                    </Fragment>
-                  ))
-                : visibleItems.map((item) => renderLibraryRow(item))}
-              {hasMoreItems ? (
-                <div
-                  ref={sentinelRef}
-                  class="library-list-sentinel"
-                  aria-hidden="true"
-                />
-              ) : null}
-            </div>
-          )
+        ) : isSettled && !hasResults && !showRecents ? (
+          <div class="state-card">
+            <p>
+              {isSearching && trimmedQuery.length < 3
+                ? localized(
+                    language,
+                    "Type at least 3 characters to search Spotify.",
+                    "Ab 3 Zeichen wird auch auf Spotify gesucht."
+                  )
+                : t("playlist_no_results", localized(language, "No music found", "Keine Musik gefunden"))}
+            </p>
+          </div>
         ) : null}
       </div>
     </div>
@@ -1405,6 +1332,8 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
   );
   const [clock, setClock] = useState<Date>(() => new Date(bootstrap.app.now_iso));
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [musicOpen, setMusicOpen] = useState(false);
+  const [credentialsOpen, setCredentialsOpen] = useState<boolean | null>(null);
   const [alarmForm, setAlarmForm] = useState<AlarmFormState>(
     createAlarmFormModel(bootstrap.dashboard, bootstrap.settings)
   );
@@ -1416,7 +1345,6 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
   const [spotifySettings, setSpotifySettings] = useState<SpotifySettingsPayload | null>(null);
   const [spotifyForm, setSpotifyForm] = useState<SpotifyCredentialFormState>(createEmptySpotifyCredentialForm);
   const [spotifyTouched, setSpotifyTouched] = useState<SpotifyCredentialTouchedState>(createEmptySpotifyCredentialTouched);
-  const [spotifySettingsStatus, setSpotifySettingsStatus] = useState<AsyncStatus>("idle");
   const [showClientId, setShowClientId] = useState<boolean>(false);
   const [showClientSecret, setShowClientSecret] = useState<boolean>(false);
   const [showRefreshToken, setShowRefreshToken] = useState<boolean>(false);
@@ -1490,7 +1418,6 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
   });
 
   const loadSpotifySettings = useCallback(async (notifyOnError = false) => {
-    setSpotifySettingsStatus("loading");
     setAccount({ status: "loading" });
 
     const maxAttempts = 2;
@@ -1524,7 +1451,6 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
         setShowClientSecret(false);
         setShowRefreshToken(false);
         setAccount(toAccountLoadState(payload, bootstrap.language));
-        setSpotifySettingsStatus("ready");
         return;
       } catch (error) {
         window.clearTimeout(timeoutId);
@@ -1545,7 +1471,6 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
         const lowerMessage = message.toLowerCase();
         const isOffline = lowerMessage.includes("network") || lowerMessage.includes("abort");
 
-        setSpotifySettingsStatus(isOffline ? "offline" : "error");
         setAccount({
           status: isOffline ? "offline" : "error",
           errorMessage: message || fallback
@@ -1719,6 +1644,14 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
       return;
     }
 
+    setMusicOpen(false);
+    setCredentialsOpen(null);
+    resetArtistDrilldown();
+    const recentsBySurface = { alarm: alarmRecents, sleep: sleepRecents, play: playRecents };
+    if (nextSurface === "alarm" || nextSurface === "sleep" || nextSurface === "play") {
+      setLibrarySection(recentsBySurface[nextSurface].recents.length > 0 ? "recent" : "playlists");
+    }
+
     if (nextSurface === "alarm") {
       setAlarmForm(createAlarmFormModel(dashboard, settings));
     } else if (nextSurface === "sleep") {
@@ -1737,7 +1670,13 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
     setSurface("none");
   }
 
+  function handleQuickPlay(item: LibraryItem) {
+    pendingRecentRef.current.play = item;
+    void handlePlayNow(item.uri);
+  }
+
   function handleLibrarySelect(item: LibraryItem) {
+    setMusicOpen(false);
     if (surface === "alarm") {
       pendingRecentRef.current.alarm = item;
       setAlarmForm((current) => {
@@ -1748,9 +1687,6 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
     } else if (surface === "sleep") {
       pendingRecentRef.current.sleep = item;
       setSleepForm((current) => ({ ...current, playlistUri: item.uri }));
-    } else if (surface === "play") {
-      pendingRecentRef.current.play = item;
-      setPlayForm((current) => ({ ...current, contextUri: item.uri }));
     }
   }
 
@@ -2152,6 +2088,9 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
   }
 
   async function handlePlayNow(contextUriOverride?: string) {
+    if (busyAction === "play") {
+      return;
+    }
     const contextUri = contextUriOverride || playForm.contextUri;
     const deviceId = playForm.deviceId;
 
@@ -2219,49 +2158,18 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
     dashboard.playback_status === "pending" ||
     (dashboard.hydration.playback.pending && !dashboard.hydration.playback.has_data);
 
-  const statusSnapshot = useMemo(() => {
-    if (networkStatus === "offline") {
-      return {
-        label: t("status_offline", localized(bootstrap.language, "Offline mode", "Offline-Modus")),
-        tone: "warning" as const
-      };
-    }
-    if (isPlaybackInitialHydration && !dashboard.playback.current_track) {
-      return {
-        label: t("status_pending", localized(bootstrap.language, "Waiting for Spotify", "Warte auf Spotify")),
-        tone: "muted" as const
-      };
-    }
-    if (dashboard.playback_status === "auth_required") {
-      return {
-        label: t("status_auth_required", localized(bootstrap.language, "Spotify sign-in required", "Spotify-Anmeldung erforderlich")),
-        tone: "danger" as const
-      };
-    }
-    if (dashboard.playback_status === "error") {
-      return {
-        label: t("spotify_error", localized(bootstrap.language, "Spotify error", "Spotify-Fehler")),
-        tone: "danger" as const
-      };
-    }
-    if (dashboard.playback.current_track) {
-      return {
-        label: dashboard.playback.is_playing
+  // Announced to screen readers; sighted users see the same state in the player.
+  const statusLabel =
+    networkStatus === "offline"
+      ? localized(bootstrap.language, "Offline", "Offline")
+      : dashboard.playback.current_track
+        ? dashboard.playback.is_playing
           ? t("currently_playing", localized(bootstrap.language, "Currently playing", "Aktuell läuft"))
-          : t("paused", localized(bootstrap.language, "Paused", "Pausiert")),
-        tone: "success" as const
-      };
-    }
-    return {
-      label: t("no_active_playback", localized(bootstrap.language, "No active playback", "Keine aktive Wiedergabe")),
-      tone: "muted" as const
-    };
-  }, [dashboard, isPlaybackInitialHydration, networkStatus, t, bootstrap.language]);
+          : t("paused", localized(bootstrap.language, "Paused", "Pausiert"))
+        : "";
 
   const clockLabel = formatDateTime(clock, bootstrap.language);
   const currentTrack = dashboard.playback.current_track;
-  const safeCurrentTrackImage = normalizeImageUrl(currentTrack?.album_image);
-  const safeAccountAvatar = normalizeImageUrl(account.profile?.avatar_url);
   const storedClientId = spotifySettings?.credentials.client_id.value || "";
   const maskedClientId = spotifySettings?.credentials.client_id.masked || "";
   const maskedClientSecret = spotifySettings?.credentials.client_secret.masked || "";
@@ -2285,16 +2193,16 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
   const playerTitle = currentTrack?.name
     ? currentTrack.name
     : networkStatus === "offline"
-      ? localized(bootstrap.language, "Offline, still usable", "Offline, aber bedienbar")
+      ? localized(bootstrap.language, "No connection", "Keine Verbindung")
       : dashboard.playback_status === "auth_required"
         ? localized(bootstrap.language, "Spotify sign-in needed", "Spotify-Anmeldung nötig")
         : dashboard.playback_status === "error"
           ? localized(bootstrap.language, "Spotify is unavailable", "Spotify ist gerade nicht erreichbar")
           : isPlaybackInitialHydration
             ? localized(bootstrap.language, "Spotify is waking up", "Spotify wacht auf")
-            : localized(bootstrap.language, "Ready to play", "Bereit zum Abspielen");
-  const playerSubtitle = currentTrack?.artist || "";
-  const playerHasPlaceholderCopy = !currentTrack?.name;
+            : dashboard.playback.is_playing
+              ? localized(bootstrap.language, "Playing", "Wiedergabe läuft")
+              : localized(bootstrap.language, "Nothing playing", "Gerade läuft nichts");
   const primaryFlows: PrimaryFlowSnapshot = toPrimaryFlowSnapshot(dashboard);
   const devicesStatus = dashboard.devices_meta.status || "pending";
   // Older configs only stored the playlist URI; fall back to the recents cache for name + cover.
@@ -2302,31 +2210,139 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
     ? alarmRecents.recents.find((entry) => entry.uri === primaryFlows.alarmPlaylistUri)
     : undefined;
   const alarmMusicName = primaryFlows.alarmPlaylistName || alarmRecentEntry?.name || "";
-  const alarmMusicImage = normalizeImageUrl(alarmRecentEntry?.image_url);
   const alarmTimeLabel = formatTimeLabel(primaryFlows.alarmTime, bootstrap.language);
-  const alarmRepeatLabel = primaryFlows.alarmEnabled
-    ? formatWeekdaySummary(primaryFlows.alarmWeekdays, bootstrap.language)
-    : localized(bootstrap.language, "Off", "Aus");
   const alarmDeviceLabel =
     primaryFlows.alarmDeviceName || localized(bootstrap.language, "No speaker", "Kein Lautsprecher");
   const alarmMusicLabel = alarmMusicName || localized(bootstrap.language, "No music", "Keine Musik");
+  const alarmTarget = primaryFlows.alarmEnabled
+    ? nextAlarmDate(primaryFlows.alarmTime, primaryFlows.alarmWeekdays, clock)
+    : null;
+  const alarmMinutes = alarmTarget ? minutesUntil(alarmTarget, clock) : 0;
+  const alarmCountdownLabel = !alarmTarget
+    ? localized(bootstrap.language, "Off", "Ausgeschaltet")
+    : alarmMinutes < 24 * 60
+      ? localized(
+          bootstrap.language,
+          `Rings in ${formatAlarmCountdown(alarmMinutes, "en")}`,
+          `Klingelt in ${formatAlarmCountdown(alarmMinutes, "de")}`
+        )
+      : localized(
+          bootstrap.language,
+          `Rings ${describeAlarmDay(alarmTarget, clock, "en")}`,
+          `Klingelt ${describeAlarmDay(alarmTarget, clock, "de")}`
+        );
+  const alarmWeekdayLabel = formatWeekdaySummary(primaryFlows.alarmWeekdays, bootstrap.language);
   const alarmCardAriaLabel = primaryFlows.alarmEnabled
     ? localized(
         bootstrap.language,
-        `Alarm at ${alarmTimeLabel}, ${alarmDeviceLabel}, ${alarmMusicLabel}. Open alarm settings.`,
-        `Wecker um ${alarmTimeLabel}, ${alarmDeviceLabel}, ${alarmMusicLabel}. Wecker-Einstellungen öffnen.`
+        `Alarm at ${alarmTimeLabel}, ${alarmCountdownLabel}, ${alarmWeekdayLabel}, ${alarmDeviceLabel}, ${primaryFlows.alarmVolume} %, ${alarmMusicLabel}. Open alarm settings.`,
+        `Wecker um ${alarmTimeLabel}, ${alarmCountdownLabel}, ${alarmWeekdayLabel}, ${alarmDeviceLabel}, ${primaryFlows.alarmVolume} %, ${alarmMusicLabel}. Wecker-Einstellungen öffnen.`
       )
     : localized(bootstrap.language, "No alarm scheduled. Open alarm settings.", "Kein Wecker geplant. Wecker-Einstellungen öffnen.");
-  const sleepSummary = primaryFlows.sleepActive
-    ? formatCountdown(primaryFlows.sleepRemainingSeconds, bootstrap.language)
-    : localized(bootstrap.language, "No sleep timer running", "Kein Sleep-Timer aktiv");
-  const playSummary = primaryFlows.availableDevices
+  const needsSpotifySignIn = dashboard.playback_status === "auth_required";
+  // Podcasts and ads come without a track but still need pause and volume.
+  const hasPlayer = Boolean(currentTrack || dashboard.playback.is_playing || dashboard.playback.device);
+  const isIdle =
+    !hasPlayer &&
+    !needsSpotifySignIn &&
+    !isPlaybackInitialHydration &&
+    dashboard.playback_status !== "error" &&
+    networkStatus !== "offline";
+  // With nothing playing, choosing music is the one thing to do; otherwise it is a quiet row.
+  const playIsMainAction = isIdle && settings.feature_flags.music_library;
+  const playerSubtitle = hasPlayer
+    ? [currentTrack?.artist, dashboard.playback.device?.name].filter(Boolean).join(" · ")
+    : isIdle && primaryFlows.availableDevices
+      ? localized(
+          bootstrap.language,
+          `${primaryFlows.availableDevices} speaker${primaryFlows.availableDevices === 1 ? "" : "s"} ready`,
+          `${primaryFlows.availableDevices} Lautsprecher bereit`
+        )
+      : "";
+
+  const alarmFormTarget = alarmForm.enabled ? nextAlarmDate(alarmForm.time, alarmForm.weekdays, clock) : null;
+  const alarmFormSummary = alarmFormTarget
     ? localized(
         bootstrap.language,
-        `${primaryFlows.availableDevices} speaker${primaryFlows.availableDevices === 1 ? "" : "s"} ready`,
-        `${primaryFlows.availableDevices} Lautsprecher bereit`
+        `Rings ${describeAlarmDay(alarmFormTarget, clock, "en")} at ${alarmForm.time}`,
+        `Klingelt ${describeAlarmDay(alarmFormTarget, clock, "de")} um ${alarmForm.time}`
       )
-    : localized(bootstrap.language, "Speaker list will hydrate here", "Lautsprecherliste lädt hier");
+    : localized(bootstrap.language, "Off", "Ausgeschaltet");
+
+  const accountHasProblem = !["idle", "loading", "connected"].includes(account.status);
+  const accountMessage =
+    account.status === "idle" || account.status === "loading"
+      ? t("loading_account", localized(bootstrap.language, "Loading account...", "Lade Konto-Informationen..."))
+      : account.status === "connected"
+        ? localized(bootstrap.language, "Connected", "Verbunden")
+        : account.status === "missing_credentials"
+          ? localized(bootstrap.language, "Client ID and Client Secret are missing.", "Client ID und Client Secret fehlen.")
+          : account.status === "auth_required"
+            ? t("status_auth_required", localized(bootstrap.language, "Spotify sign-in required", "Spotify-Anmeldung erforderlich"))
+            : account.errorMessage || t("account_error", localized(bootstrap.language, "Error loading account", "Fehler beim Laden des Kontos"));
+  // Opens by itself while credentials or the sign-in are missing, until the user decides.
+  const credentialsMissing = account.status === "missing_credentials" || account.status === "auth_required";
+  const credentialsVisible = credentialsOpen ?? credentialsMissing;
+  // Remember it, otherwise the form would vanish while the status reloads.
+  useEffect(() => {
+    if (surface === "settings" && credentialsOpen === null && credentialsMissing) {
+      setCredentialsOpen(true);
+    }
+  }, [surface, credentialsOpen, credentialsMissing]);
+  const backLabel = localized(bootstrap.language, "Back", "Zurück");
+
+  function renderLibraryPicker(selectedUri: string, recents: RecentEntry[], onQuickPlay?: (item: LibraryItem) => void) {
+    return (
+      <LibraryPicker
+        enabled={settings.feature_flags.music_library}
+        offline={networkStatus === "offline"}
+        collections={collections}
+        artistDrilldown={artistDrilldown}
+        selectedUri={selectedUri}
+        currentSection={librarySection}
+        onSectionChange={(section) => {
+          setLibrarySection(section);
+          resetArtistDrilldown();
+        }}
+        onEnsureSection={(section) => void ensureLibrarySection(section)}
+        onRetrySection={(section) => void ensureLibrarySection(section)}
+        onSelect={onQuickPlay || handleLibrarySelect}
+        onQuickPlay={onQuickPlay}
+        quickPlayBusy={busyAction === "play"}
+        quickPlayDisabled={networkStatus === "offline" || !playForm.deviceId}
+        onOpenArtist={handleOpenArtist}
+        onSearchCatalog={handleCatalogSearch}
+        onCloseArtist={resetArtistDrilldown}
+        recents={recents}
+        t={t}
+        language={bootstrap.language}
+      />
+    );
+  }
+
+  function renderMusicRow(uri: string, savedName: string, recents: RecentEntry[]) {
+    const known =
+      recents.find((entry) => entry.uri === uri) ||
+      LIBRARY_SECTIONS.flatMap((section) => collections[section].items).find((item) => item.uri === uri);
+    const name =
+      (uri && (savedName || known?.name || localized(bootstrap.language, "Selected", "Ausgewählt"))) ||
+      localized(bootstrap.language, "Choose", "Wählen");
+    return (
+      <button
+        type="button"
+        class="row row-action"
+        disabled={!settings.feature_flags.music_library}
+        onClick={() => setMusicOpen(true)}
+        data-testid="music-row"
+      >
+        <span class="row-label">{localized(bootstrap.language, "Music", "Musik")}</span>
+        <span class="row-value">{name}</span>
+        {uri ? <Artwork class="row-cover" src={known?.image_url} uri={uri} fallback={icon("note")} /> : null}
+        {icon("forward", "icon icon-muted")}
+      </button>
+    );
+  }
+
   return (
     <Fragment>
       <div class="app-shell">
@@ -2337,55 +2353,41 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
         />
 
         <header class="app-header">
-          <div class="brand">
-            <span class="brand-mark" aria-hidden="true">
-              {icon("spotify")}
-            </span>
-            <div>
-              <h1>SpotiPi</h1>
-            </div>
-          </div>
-
-          <div class="header-meta">
-            <StatusPill tone={statusSnapshot.tone} label={statusSnapshot.label} />
-            <div class="clock-panel">
-              <span class="clock-time">{clockLabel.time}</span>
-              <span class="clock-separator" aria-hidden="true">·</span>
-              <span class="clock-date">{clockLabel.date}</span>
-            </div>
-            <button
-              type="button"
-              class="icon-button icon-button-strong"
-              aria-label={localized(bootstrap.language, "Open settings", "Einstellungen öffnen")}
-              onClick={() => openSurface("settings")}
-              data-testid="settings-trigger"
-            >
-              {icon("settings")}
-            </button>
-          </div>
+          <h1 class="visually-hidden">SpotiPi</h1>
+          <p class="clock-panel">
+            {clockLabel.date}
+            <span class="clock-time"> · {clockLabel.time}</span>
+          </p>
+          <button
+            type="button"
+            class="icon-button"
+            aria-label={localized(bootstrap.language, "Open settings", "Einstellungen öffnen")}
+            onClick={() => openSurface("settings")}
+            data-testid="settings-trigger"
+          >
+            {icon("settings")}
+          </button>
         </header>
+        <p class="visually-hidden" role="status">{statusLabel}</p>
 
         {networkStatus === "offline" ? (
           <section class="banner banner-warning">
             <strong>{localized(bootstrap.language, "Offline", "Offline")}</strong>
+            <span>{localized(bootstrap.language, "SpotiPi is not reachable right now.", "SpotiPi ist gerade nicht erreichbar.")}</span>
           </section>
         ) : null}
 
         {dashboard.sleep.active ? (
-          <section class="banner banner-success" data-testid="sleep-active-banner">
+          <section class="banner" data-testid="sleep-active-banner">
             <strong>{localized(bootstrap.language, "Sleep timer running", "Sleep-Timer läuft")}</strong>
             <span>{formatCountdown(dashboard.sleep.remaining_seconds, bootstrap.language)}</span>
             <div class="banner-actions">
-              <button
-                type="button"
-                class="ghost-button"
-                onClick={() => openSurface("sleep")}
-              >
+              <button type="button" class="secondary-button" onClick={() => openSurface("sleep")}>
                 {localized(bootstrap.language, "Manage", "Verwalten")}
               </button>
               <button
                 type="button"
-                class="ghost-button"
+                class="secondary-button"
                 disabled={busyAction === "sleep-stop"}
                 onClick={() => void handleSleepStop()}
               >
@@ -2398,11 +2400,11 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
         ) : null}
 
         {dashboard.snooze?.active ? (
-          <section class="banner banner-success" data-testid="snooze-active-banner">
+          <section class="banner" data-testid="snooze-active-banner">
             <strong>
               {dashboard.snooze.state === "snoozing"
-                ? localized(bootstrap.language, "Snoozing", "Snooze läuft")
-                : localized(bootstrap.language, "Snooze armed", "Snooze scharf")}
+                ? localized(bootstrap.language, "Snoozing", "Schlummern läuft")
+                : localized(bootstrap.language, "Snooze available", "Schlummern möglich")}
             </strong>
             <span>
               {dashboard.snooze.state === "snoozing"
@@ -2411,12 +2413,12 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
                     `Alarm resumes in ${formatCountdown(dashboard.snooze.resume_in_seconds, bootstrap.language)}`,
                     `Wecker startet in ${formatCountdown(dashboard.snooze.resume_in_seconds, bootstrap.language)}`
                   )
-                : localized(bootstrap.language, "Pause to snooze", "Pause = Snooze")}
+                : localized(bootstrap.language, "Pause or mute to snooze", "Pause oder stumm schalten")}
             </span>
             <div class="banner-actions">
               <button
                 type="button"
-                class="ghost-button"
+                class="secondary-button"
                 disabled={busyAction === "snooze-stop"}
                 onClick={() => void handleSnoozeStop()}
               >
@@ -2429,211 +2431,162 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
         ) : null}
 
         <main class="dashboard-grid">
-          <section class="player-card" data-testid="player-card">
-            <div class="player-artwork">
-              {safeCurrentTrackImage ? (
-                <img src={safeCurrentTrackImage} alt="" loading="eager" fetchpriority="high" referrerPolicy="no-referrer" />
-              ) : (
-                <div
-                  class="artwork-fallback player-artwork-fallback"
-                  role="img"
-                  aria-label={localized(bootstrap.language, "No active Spotify playback", "Keine aktive Spotify-Wiedergabe")}
-                  data-testid="player-fallback-artwork"
-                >
-                  <span class="player-artwork-ring" aria-hidden="true">
-                    <span class="player-artwork-ring-core" />
-                  </span>
-                  <div class="player-artwork-fallback-copy">
-                    <strong>{localized(bootstrap.language, "DJ off duty", "DJ macht Pause")}</strong>
-                    <span>{localized(bootstrap.language, "Spotify is not active yet.", "Spotify ist gerade noch nicht aktiv.")}</span>
-                  </div>
-                  <div class="player-artwork-fallback-bars" aria-hidden="true">
-                    <span />
-                    <span />
-                    <span />
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div class="player-copy">
-              <div class="player-heading">
-                <StatusPill tone={statusSnapshot.tone} label={statusSnapshot.label} />
-              </div>
-
-              <h2 class={playerHasPlaceholderCopy ? "player-title-placeholder" : undefined}>{playerTitle}</h2>
-              {playerSubtitle ? <p>{playerSubtitle}</p> : null}
-
-              <div class="player-controls" role="group" aria-label={t("playback_controls", localized(bootstrap.language, "Playback controls", "Wiedergabe-Steuerung"))}>
-                <button
-                  type="button"
-                  class="control-button"
-                  disabled={!playerReady || busyAction === "previous"}
-                  onClick={() => void handlePlaybackCommand("/api/playback/previous", "previous")}
-                  aria-label={t("previous_track", localized(bootstrap.language, "Previous track", "Vorheriger Titel"))}
-                >
-                  {icon("previous")}
-                </button>
-                <button
-                  type="button"
-                  class="control-button control-button-primary"
-                  disabled={!playerReady || busyAction === "toggle"}
-                  onClick={() => void handlePlaybackCommand("/toggle_play_pause", "toggle")}
-                  aria-label={t("play_pause", localized(bootstrap.language, "Play or pause", "Play/Pause"))}
-                >
-                  {icon(dashboard.playback.is_playing ? "pause" : "play")}
-                </button>
-                <button
-                  type="button"
-                  class="control-button"
-                  disabled={!playerReady || busyAction === "next"}
-                  onClick={() => void handlePlaybackCommand("/api/playback/next", "next")}
-                  aria-label={t("next_track", localized(bootstrap.language, "Next track", "Nächster Titel"))}
-                >
-                  {icon("next")}
-                </button>
-              </div>
-
-              <div class="player-queue" data-testid="player-queue">
-                <div class="field-label-row">
-                  <label class="field-label">{localized(bootstrap.language, "Up next", "Als Nächstes")}</label>
-                </div>
-                {queueStatus === "loading" ? (
-                  <p class="player-queue-placeholder">{localized(bootstrap.language, "Loading queue...", "Lade Warteschlange...")}</p>
-                ) : null}
-                {queueStatus === "auth_required" ? (
-                  <p class="player-queue-placeholder">{localized(bootstrap.language, "Spotify sign-in required", "Spotify-Anmeldung erforderlich")}</p>
-                ) : null}
-                {queueStatus === "error" ? (
-                  <p class="player-queue-placeholder">{localized(bootstrap.language, "Queue unavailable", "Warteschlange nicht verfügbar")}</p>
-                ) : null}
-                {queueStatus === "empty" ? (
-                  <p class="player-queue-placeholder">{localized(bootstrap.language, "Queue is empty", "Warteschlange ist leer")}</p>
-                ) : null}
-                {queueStatus === "ready" ? (
-                  <ul class="player-queue-list">
-                    {playbackQueue.map((item) => (
-                      <li key={`${item.uri}-${item.type || "item"}`} class="player-queue-item">
-                        <span class="player-queue-title">{item.name}</span>
-                        <span class="player-queue-meta">{item.artist || item.type || ""}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-
-              <div class="range-field">
-                <div class="field-label-row">
-                  <label class="field-label">{t("volume_label", localized(bootstrap.language, "Volume", "Lautstärke"))}</label>
-                  <strong>{playerVolume}%</strong>
-                </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  value={playerVolume}
-                  aria-label={t("volume_label", localized(bootstrap.language, "Volume", "Lautstärke"))}
-                  onInput={(event) => handleVolumeInput(Number((event.currentTarget as HTMLInputElement).value))}
+          <section class={`alarm-hero ${primaryFlows.alarmEnabled ? "" : "is-off"}`} data-testid="alarm-card">
+            <button
+              type="button"
+              class="alarm-hero-open"
+              onClick={() => openSurface("alarm")}
+              aria-label={alarmCardAriaLabel}
+            >
+              <span class="alarm-hero-label">{localized(bootstrap.language, "Alarm", "Wecker")}</span>
+              <span class="alarm-hero-time">{alarmTimeLabel}</span>
+              <span class="alarm-hero-countdown">{alarmCountdownLabel}</span>
+              {alarmTarget ? <NightLine target={alarmTarget} now={clock} /> : null}
+              <span class="alarm-hero-details">
+                <Artwork
+                  class="alarm-hero-cover"
+                  src={alarmRecentEntry?.image_url}
+                  uri={primaryFlows.alarmPlaylistUri}
+                  fallback={icon("note")}
                 />
-              </div>
-            </div>
+                <span class="row-copy">
+                  <span class="row-title">{alarmMusicLabel}</span>
+                  <span class="row-meta">
+                    {alarmWeekdayLabel} · {alarmDeviceLabel} · {primaryFlows.alarmVolume} %
+                  </span>
+                </span>
+                {icon("forward", "icon icon-muted")}
+              </span>
+            </button>
+            <label class="toggle-control alarm-hero-toggle" data-testid="alarm-enable-toggle">
+              <input
+                type="checkbox"
+                checked={primaryFlows.alarmEnabled}
+                disabled={busyAction === "alarm" || networkStatus === "offline"}
+                aria-label={localized(bootstrap.language, "Enable alarm", "Wecker aktivieren")}
+                onChange={(event) =>
+                  handleAlarmEnabledToggle((event.currentTarget as HTMLInputElement).checked)
+                }
+              />
+              <span class="toggle-track" aria-hidden="true" />
+            </label>
           </section>
 
-          <section class="snapshot-card">
-            <div class="snapshot-grid">
-              <div
-                class={`alarm-hero ${primaryFlows.alarmEnabled ? "" : "is-off"}`}
-                data-testid="alarm-card"
-              >
-                <button
-                  type="button"
-                  class="alarm-hero-open"
-                  onClick={() => openSurface("alarm")}
-                  aria-label={alarmCardAriaLabel}
-                >
-                  <span class="alarm-hero-head">
-                    <span class="alarm-hero-mark">{icon("alarm")}</span>
-                    <small>{localized(bootstrap.language, "Alarm", "Wecker")}</small>
-                  </span>
-                  <span class="alarm-hero-time">
-                    <strong>{alarmTimeLabel}</strong>
-                    <span class="alarm-hero-repeat">{alarmRepeatLabel}</span>
-                  </span>
-                  <span class="alarm-hero-meta">
-                    <span class="alarm-hero-row">
-                      <span class="alarm-hero-rowicon">{icon("device")}</span>
-                      <span class="alarm-hero-rowtext">{alarmDeviceLabel}</span>
-                    </span>
-                    <span class="alarm-hero-row">
-                      <span class="alarm-hero-rowicon">{icon("volume")}</span>
-                      <span class="alarm-hero-rowtext">{primaryFlows.alarmVolume}%</span>
-                    </span>
-                    <span class="alarm-hero-row">
-                      {alarmMusicImage ? (
-                        <img
-                          class="alarm-hero-cover"
-                          src={alarmMusicImage}
-                          alt=""
-                          loading="lazy"
-                          referrerPolicy="no-referrer"
-                        />
-                      ) : (
-                        <span class="alarm-hero-rowicon">{icon("note")}</span>
-                      )}
-                      <span class="alarm-hero-rowtext">{alarmMusicLabel}</span>
-                    </span>
-                  </span>
-                </button>
-                <label class="toggle-control alarm-hero-toggle" data-testid="alarm-enable-toggle">
-                  <input
-                    type="checkbox"
-                    checked={primaryFlows.alarmEnabled}
-                    disabled={busyAction === "alarm" || networkStatus === "offline"}
-                    aria-label={localized(bootstrap.language, "Enable alarm", "Wecker aktivieren")}
-                    onChange={(event) =>
-                      handleAlarmEnabledToggle((event.currentTarget as HTMLInputElement).checked)
-                    }
-                  />
-                  <span class="toggle-track" aria-hidden="true" />
-                </label>
-              </div>
-              {sleepSurfaceVisible ? (
-                <button
-                  type="button"
-                  class="snapshot-item snapshot-item-action"
-                  onClick={() => openSurface("sleep")}
-                  data-testid="sleep-card"
-                >
-                  <span>{icon("sleep")}</span>
-                  <div>
-                    <small>{localized(bootstrap.language, "Sleep", "Sleep")}</small>
-                    <strong>{sleepSummary}</strong>
+          <div class="player-column">
+            <section class="player-card" data-testid="player-card">
+              <div class="player-now">
+                {currentTrack ? (
+                  <div class="player-artwork">
+                    <Artwork class="player-cover" src={currentTrack.album_image} eager fallback={icon("note")} />
                   </div>
-                  <span class="snapshot-item-caret">{icon("chevron")}</span>
+                ) : (
+                  <div
+                    class="player-artwork player-cover artwork-fallback"
+                    aria-hidden="true"
+                    data-testid="player-fallback-artwork"
+                  >
+                    {icon("note")}
+                  </div>
+                )}
+                <div class="player-copy">
+                  <h2>{playerTitle}</h2>
+                  {playerSubtitle ? <p>{playerSubtitle}</p> : null}
+                </div>
+              </div>
+
+              {hasPlayer ? (
+                <Fragment>
+                  <div class="player-controls" role="group" aria-label={t("playback_controls", localized(bootstrap.language, "Playback controls", "Wiedergabe-Steuerung"))}>
+                    <button
+                      type="button"
+                      class="control-button"
+                      disabled={!playerReady || busyAction === "previous"}
+                      onClick={() => void handlePlaybackCommand("/api/playback/previous", "previous")}
+                      aria-label={t("previous_track", localized(bootstrap.language, "Previous track", "Vorheriger Titel"))}
+                    >
+                      {icon("previous")}
+                    </button>
+                    <button
+                      type="button"
+                      class="control-button control-button-primary"
+                      disabled={!playerReady || busyAction === "toggle"}
+                      onClick={() => void handlePlaybackCommand("/toggle_play_pause", "toggle")}
+                      aria-label={
+                        dashboard.playback.is_playing
+                          ? localized(bootstrap.language, "Pause", "Pause")
+                          : localized(bootstrap.language, "Play", "Abspielen")
+                      }
+                    >
+                      {icon(dashboard.playback.is_playing ? "pause" : "play")}
+                    </button>
+                    <button
+                      type="button"
+                      class="control-button"
+                      disabled={!playerReady || busyAction === "next"}
+                      onClick={() => void handlePlaybackCommand("/api/playback/next", "next")}
+                      aria-label={t("next_track", localized(bootstrap.language, "Next track", "Nächster Titel"))}
+                    >
+                      {icon("next")}
+                    </button>
+                  </div>
+                  <VolumeSlider
+                    label={t("volume_label", localized(bootstrap.language, "Volume", "Lautstärke"))}
+                    value={playerVolume}
+                    onInput={handleVolumeInput}
+                  />
+                  {queueStatus === "ready" && playbackQueue[0] ? (
+                    <p class="player-queue" data-testid="player-queue">
+                      {localized(bootstrap.language, "Next: ", "Danach: ")}
+                      {[playbackQueue[0].name, playbackQueue[0].artist].filter(Boolean).join(", ")}
+                    </p>
+                  ) : null}
+                </Fragment>
+              ) : null}
+
+              {needsSpotifySignIn ? (
+                <button type="button" class="primary-button" onClick={() => openSurface("settings")}>
+                  {localized(bootstrap.language, "Connect Spotify", "Mit Spotify verbinden")}
                 </button>
               ) : null}
-              <button
-                type="button"
-                class={`snapshot-item snapshot-item-action ${!settings.feature_flags.music_library ? "is-disabled" : ""}`}
-                disabled={!settings.feature_flags.music_library}
-                onClick={() => openSurface("play")}
-                data-testid="play-card"
-              >
-                <span>{icon("play")}</span>
-                <div>
-                  <small>{localized(bootstrap.language, "Play now", "Jetzt abspielen")}</small>
-                  <strong>{playSummary}</strong>
-                </div>
-                <span class="snapshot-item-caret">{icon("chevron")}</span>
-              </button>
-            </div>
+              {playIsMainAction ? (
+                <button type="button" class="primary-button" onClick={() => openSurface("play")} data-testid="play-card">
+                  {icon("play")}
+                  {localized(bootstrap.language, "Choose music", "Musik auswählen")}
+                </button>
+              ) : null}
+            </section>
 
-          </section>
+            {sleepSurfaceVisible || (settings.feature_flags.music_library && !playIsMainAction) ? (
+              <div class="group">
+                {sleepSurfaceVisible ? (
+                  <button type="button" class="row row-action" onClick={() => openSurface("sleep")} data-testid="sleep-card">
+                    <span class="row-icon">{icon("sleep")}</span>
+                    <span class="row-copy">
+                      <span class="row-title">{localized(bootstrap.language, "Sleep timer", "Sleep-Timer")}</span>
+                      {primaryFlows.sleepActive ? (
+                        <span class="row-meta">{formatCountdown(primaryFlows.sleepRemainingSeconds, bootstrap.language)}</span>
+                      ) : null}
+                    </span>
+                    {icon("forward", "icon icon-muted")}
+                  </button>
+                ) : null}
+                {settings.feature_flags.music_library && !playIsMainAction ? (
+                  <button type="button" class="row row-action" onClick={() => openSurface("play")} data-testid="play-card">
+                    <span class="row-icon">{icon("note")}</span>
+                    <span class="row-copy">
+                      <span class="row-title">
+                        {currentTrack || dashboard.playback.is_playing
+                          ? localized(bootstrap.language, "Play something else", "Andere Musik abspielen")
+                          : localized(bootstrap.language, "Choose music", "Musik auswählen")}
+                      </span>
+                    </span>
+                    {icon("forward", "icon icon-muted")}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         </main>
-
-        <footer class="app-footer">
-          <span>{bootstrap.app.info}</span>
-        </footer>
       </div>
 
       <Sheet
@@ -2641,166 +2594,135 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
         open={surface === "alarm"}
         onClose={closeSurface}
         closeLabel={closeSheetLabel}
-        title={localized(bootstrap.language, "Set alarm", "Wecker stellen")}
+        onBack={musicOpen ? () => setMusicOpen(false) : undefined}
+        backLabel={backLabel}
+        title={
+          musicOpen
+            ? localized(bootstrap.language, "Alarm music", "Musik zum Aufwachen")
+            : localized(bootstrap.language, "Alarm", "Wecker")
+        }
       >
-        <div class="sheet-stack" data-testid="alarm-sheet">
-          <div class="field-group">
-            <label class="field-label" for="alarm-time-input">
-              {t("alarm_time_label", localized(bootstrap.language, "Alarm time", "Weckzeit"))}
+        {musicOpen ? (
+          renderLibraryPicker(alarmForm.playlistUri, alarmRecents.recents)
+        ) : (
+          <div class="sheet-stack" data-testid="alarm-sheet">
+            <label class="alarm-time-field">
+              <input
+                id="alarm-time-input"
+                type="time"
+                aria-label={t("alarm_time_label", localized(bootstrap.language, "Alarm time", "Weckzeit"))}
+                value={alarmForm.time}
+                onInput={(event) =>
+                  setAlarmForm((current) => ({
+                    ...current,
+                    time: (event.currentTarget as HTMLInputElement).value
+                  }))
+                }
+                onBlur={() => void handleAlarmSave()}
+              />
+              <span>{localized(bootstrap.language, "Tap to change", "Antippen zum Ändern")}</span>
             </label>
-            <input
-              id="alarm-time-input"
-              data-sheet-initial-focus="true"
-              class="field-input field-input-large"
-              type="time"
-              value={alarmForm.time}
-              onInput={(event) =>
-                setAlarmForm((current) => ({
-                  ...current,
-                  time: (event.currentTarget as HTMLInputElement).value
-                }))
-              }
-              onBlur={() => void handleAlarmSave()}
-            />
-          </div>
 
-          <ToggleField
-            label={t("enable_alarm", localized(bootstrap.language, "Enable alarm", "Wecker aktivieren"))}
-            description={
-              alarmForm.enabled
-                ? localized(
-                    bootstrap.language,
-                    `Alarm active for ${formatTimeLabel(alarmForm.time, bootstrap.language)}.`,
-                    `Wecker aktiv für ${formatTimeLabel(alarmForm.time, bootstrap.language)}.`
-                  )
-                : localized(
-                    bootstrap.language,
-                    "Alarm is currently disabled.",
-                    "Der Wecker ist aktuell deaktiviert."
-                  )
-            }
-            checked={alarmForm.enabled}
-            onChange={(checked) => {
-              const next = { ...alarmForm, enabled: checked };
-              setAlarmForm(next);
-              void handleAlarmSave(next, checked ? "activate" : undefined);
-            }}
-          />
-
-          <WeekdayPicker
-            value={alarmForm.weekdays}
-            language={bootstrap.language}
-            onChange={(weekdays) => {
-              const next = { ...alarmForm, weekdays };
-              setAlarmForm(next);
-              void handleAlarmSave(next);
-            }}
-          />
-
-          <DevicePicker
-            title={t("device_label", localized(bootstrap.language, "Speaker", "Lautsprecher"))}
-            devices={dashboard.devices}
-            selectedKey={alarmForm.deviceName}
-            status={devicesStatus}
-            offline={networkStatus === "offline"}
-            onSelect={(device) => {
-              const next = { ...alarmForm, deviceName: device.name };
-              setAlarmForm(next);
-              void handleAlarmSave(next);
-            }}
-            onRefresh={() => void refreshDashboard(true)}
-            t={t}
-            language={bootstrap.language}
-          />
-
-          <div class="range-field">
-            <div class="field-label-row">
-              <label class="field-label">
-                {t("alarm_volume", localized(bootstrap.language, "Alarm volume", "Wecker-Lautstärke"))}
-              </label>
-              <strong>{alarmForm.alarmVolume}%</strong>
+            <div class="group">
+              <ToggleField
+                label={localized(bootstrap.language, "Alarm", "Wecker")}
+                description={alarmFormSummary}
+                checked={alarmForm.enabled}
+                onChange={(checked) => {
+                  const next = { ...alarmForm, enabled: checked };
+                  setAlarmForm(next);
+                  void handleAlarmSave(next, checked ? "activate" : undefined);
+                }}
+              />
             </div>
-            <input
-              type="range"
-              min="0"
-              max="100"
-              value={alarmForm.alarmVolume}
-              aria-label={t("alarm_volume", localized(bootstrap.language, "Alarm volume", "Wecker-Lautstärke"))}
-              onInput={(event) =>
-                setAlarmForm((current) => ({
-                  ...current,
-                  alarmVolume: Number((event.currentTarget as HTMLInputElement).value)
-                }))
-              }
-              // `change` fires on commit for mouse, touch AND keyboard (arrow keys),
-              // so keyboard-only volume edits are persisted too (previously the save
-              // hung only on onMouseUp/onTouchEnd and silently dropped keyboard edits).
-              // Read the committed value straight from the event and pass it to the
-              // save explicitly: on keyboard, `input` and `change` fire synchronously
-              // before Preact flushes the state update, so reading alarmForm here would
-              // persist the pre-keypress value. Mirrors the Settings volume slider.
-              onChange={(event) => {
-                const next = {
-                  ...alarmForm,
-                  alarmVolume: Number((event.currentTarget as HTMLInputElement).value)
-                };
+
+            <WeekdayPicker
+              value={alarmForm.weekdays}
+              language={bootstrap.language}
+              onChange={(weekdays) => {
+                const next = { ...alarmForm, weekdays };
                 setAlarmForm(next);
                 void handleAlarmSave(next);
               }}
             />
+
+            <section>
+              <h3 class="group-title">{localized(bootstrap.language, "Wake up to", "Aufwachen mit")}</h3>
+              <div class="group">
+                {renderMusicRow(alarmForm.playlistUri, alarmForm.playlistName, alarmRecents.recents)}
+                <DevicePicker
+                  title={t("device_label", localized(bootstrap.language, "Speaker", "Lautsprecher"))}
+                  devices={dashboard.devices}
+                  selectedKey={alarmForm.deviceName}
+                  savedName={alarmForm.deviceName}
+                  status={devicesStatus}
+                  offline={networkStatus === "offline"}
+                  onSelect={(device) => {
+                    const next = { ...alarmForm, deviceName: device.name };
+                    setAlarmForm(next);
+                    void handleAlarmSave(next);
+                  }}
+                  onRefresh={() => void refreshDashboard(true)}
+                  t={t}
+                  language={bootstrap.language}
+                />
+                <VolumeSlider
+                  label={t("alarm_volume", localized(bootstrap.language, "Alarm volume", "Wecker-Lautstärke"))}
+                  value={alarmForm.alarmVolume}
+                  onInput={(alarmVolume) => setAlarmForm((current) => ({ ...current, alarmVolume }))}
+                  onCommit={(alarmVolume) => {
+                    const next = { ...alarmForm, alarmVolume };
+                    setAlarmForm(next);
+                    void handleAlarmSave(next);
+                  }}
+                />
+              </div>
+            </section>
+
+            <section>
+              <h3 class="group-title">{localized(bootstrap.language, "Behavior", "Verhalten")}</h3>
+              <div class="group">
+                <ToggleField
+                  label={localized(bootstrap.language, "Get louder gently", "Sanft lauter werden")}
+                  checked={alarmForm.fadeIn}
+                  onChange={(checked) => {
+                    const next = { ...alarmForm, fadeIn: checked };
+                    setAlarmForm(next);
+                    void handleAlarmSave(next);
+                  }}
+                />
+                <ToggleField
+                  label={localized(bootstrap.language, "Shuffle", "Zufällige Reihenfolge")}
+                  checked={alarmForm.shuffle}
+                  onChange={(checked) => {
+                    const next = { ...alarmForm, shuffle: checked };
+                    setAlarmForm(next);
+                    void handleAlarmSave(next);
+                  }}
+                />
+                <ToggleField
+                  label={localized(bootstrap.language, "Snooze", "Schlummern")}
+                  description={localized(
+                    bootstrap.language,
+                    "Pause or mute for 9 minutes of quiet",
+                    "Pause oder stumm: 9 Minuten Ruhe"
+                  )}
+                  checked={alarmForm.snoozeEnabled}
+                  onChange={(checked) => {
+                    const next = { ...alarmForm, snoozeEnabled: checked };
+                    setAlarmForm(next);
+                    void handleAlarmSave(next);
+                  }}
+                />
+              </div>
+            </section>
+            <p class="sheet-note">
+              {alarmForm.deviceName
+                ? localized(bootstrap.language, "Changes are saved right away", "Änderungen werden sofort gespeichert")
+                : localized(bootstrap.language, "Choose a speaker so the alarm can be saved", "Wähle einen Lautsprecher, damit der Wecker gespeichert wird")}
+            </p>
           </div>
-
-          <ToggleField
-            label={t("fade_in", localized(bootstrap.language, "Fade in", "Fade-In"))}
-            checked={alarmForm.fadeIn}
-            onChange={(checked) => {
-              const next = { ...alarmForm, fadeIn: checked };
-              setAlarmForm(next);
-              void handleAlarmSave(next);
-            }}
-          />
-          <ToggleField
-            label={t("shuffle", localized(bootstrap.language, "Shuffle", "Shuffle"))}
-            checked={alarmForm.shuffle}
-            onChange={(checked) => {
-              const next = { ...alarmForm, shuffle: checked };
-              setAlarmForm(next);
-              void handleAlarmSave(next);
-            }}
-          />
-          <ToggleField
-            label={localized(bootstrap.language, "Snooze on pause (9 min)", "Snooze bei Pause (9 Min)")}
-            checked={alarmForm.snoozeEnabled}
-            onChange={(checked) => {
-              const next = { ...alarmForm, snoozeEnabled: checked };
-              setAlarmForm(next);
-              void handleAlarmSave(next);
-            }}
-          />
-
-          <LibraryPicker
-            enabled={settings.feature_flags.music_library}
-            offline={networkStatus === "offline"}
-            collections={collections}
-            artistDrilldown={artistDrilldown}
-            selectedUri={alarmForm.playlistUri}
-            currentSection={librarySection}
-            onSectionChange={(section) => {
-              setLibrarySection(section);
-              resetArtistDrilldown();
-            }}
-            onEnsureSection={(section) => void ensureLibrarySection(section)}
-            onRetrySection={(section) => void ensureLibrarySection(section)}
-            onSelect={handleLibrarySelect}
-            onOpenArtist={handleOpenArtist}
-            onSearchCatalog={handleCatalogSearch}
-            onCloseArtist={resetArtistDrilldown}
-            recents={alarmRecents.recents}
-            t={t}
-            language={bootstrap.language}
-          />
-
-        </div>
+        )}
       </Sheet>
 
       <Sheet
@@ -2808,168 +2730,128 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
         open={surface === "sleep"}
         onClose={closeSurface}
         closeLabel={closeSheetLabel}
-        title={localized(bootstrap.language, "Sleep flow", "Sleep-Flow")}
+        onBack={musicOpen ? () => setMusicOpen(false) : undefined}
+        backLabel={backLabel}
+        title={
+          musicOpen
+            ? localized(bootstrap.language, "Music to fall asleep to", "Musik zum Einschlafen")
+            : localized(bootstrap.language, "Sleep timer", "Sleep-Timer")
+        }
       >
-        <div class="sheet-stack">
-          {dashboard.sleep.active ? (
-            <div class="state-card state-card-active">
-              <h3>{localized(bootstrap.language, "Sleep timer is running", "Sleep-Timer läuft")}</h3>
-              <p>{formatCountdown(dashboard.sleep.remaining_seconds, bootstrap.language)}</p>
+        {musicOpen ? (
+          renderLibraryPicker(sleepForm.playlistUri, sleepRecents.recents)
+        ) : dashboard.sleep.active ? (
+          <div class="sheet-stack">
+            <div class="state-card">
+              <h3>{formatCountdown(dashboard.sleep.remaining_seconds, bootstrap.language)}</h3>
               <div class="progress-bar" aria-hidden="true">
                 <span style={`width:${clamp(Number(dashboard.sleep.progress_percent || 0), 0, 100)}%`} />
               </div>
               <button
                 type="button"
-                data-sheet-initial-focus="true"
-                class="primary-button button-danger"
+                class="secondary-button"
                 disabled={busyAction === "sleep-stop"}
                 onClick={() => void handleSleepStop()}
               >
                 {busyAction === "sleep-stop"
                   ? localized(bootstrap.language, "Stopping...", "Stoppt...")
-                  : t("sleep_stop", localized(bootstrap.language, "Stop sleep", "Sleep stoppen"))}
+                  : localized(bootstrap.language, "Stop sleep timer", "Sleep-Timer stoppen")}
               </button>
             </div>
-          ) : (
-            <Fragment>
-              <div class="field-group">
-                <label class="field-label">
-                  {t("duration_label", localized(bootstrap.language, "Duration", "Dauer"))}
-                </label>
-                <div class="chip-row">
-                  {DURATION_OPTIONS.map((option) => {
-                    const active = sleepForm.duration === String(option);
-                    return (
-                      <button
-                        key={option}
-                        type="button"
-                        data-sheet-initial-focus={option === DURATION_OPTIONS[0] ? "true" : undefined}
-                        class={`choice-chip ${active ? "is-active" : ""}`}
-                        onClick={() =>
-                          setSleepForm((current) => ({
-                            ...current,
-                            duration: String(option),
-                            customDuration: String(option)
-                          }))
-                        }
-                      >
-                        {option}m
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    class={`choice-chip ${sleepForm.duration === "custom" ? "is-active" : ""}`}
-                    onClick={() =>
-                      setSleepForm((current) => ({
-                        ...current,
-                        duration: "custom"
-                      }))
-                    }
-                  >
-                    {localized(bootstrap.language, "Custom", "Custom")}
-                  </button>
-                </div>
-                {sleepForm.duration === "custom" ? (
-                  <input
-                    class="field-input"
-                    type="number"
-                    min="1"
-                    max="480"
-                    aria-label={localized(bootstrap.language, "Custom duration in minutes", "Benutzerdefinierte Dauer in Minuten")}
-                    value={sleepForm.customDuration}
-                    onInput={(event) =>
-                      setSleepForm((current) => ({
-                        ...current,
-                        customDuration: (event.currentTarget as HTMLInputElement).value
-                      }))
-                    }
-                  />
-                ) : null}
+          </div>
+        ) : (
+          <div class="sheet-stack">
+            <section>
+              <h3 class="group-title">{localized(bootstrap.language, "Duration in minutes", "Dauer in Minuten")}</h3>
+              <div class="chip-row">
+                {DURATION_OPTIONS.map((option) => {
+                  const active = sleepForm.duration === String(option);
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      class={`choice-chip ${active ? "is-active" : ""}`}
+                      aria-pressed={active}
+                      onClick={() =>
+                        setSleepForm((current) => ({
+                          ...current,
+                          duration: String(option),
+                          customDuration: String(option)
+                        }))
+                      }
+                    >
+                      {option}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  class={`choice-chip ${sleepForm.duration === "custom" ? "is-active" : ""}`}
+                  aria-pressed={sleepForm.duration === "custom"}
+                  onClick={() => setSleepForm((current) => ({ ...current, duration: "custom" }))}
+                >
+                  {localized(bootstrap.language, "Other", "Andere")}
+                </button>
               </div>
-
-              <DevicePicker
-                title={t("device_label", localized(bootstrap.language, "Speaker", "Lautsprecher"))}
-                devices={dashboard.devices}
-                selectedKey={sleepForm.deviceName}
-                status={devicesStatus}
-                offline={networkStatus === "offline"}
-                onSelect={(device) =>
-                  setSleepForm((current) => ({ ...current, deviceName: device.name }))
-                }
-                onRefresh={() => void refreshDashboard(true)}
-                t={t}
-                language={bootstrap.language}
-              />
-
-              <div class="range-field">
-                <div class="field-label-row">
-                  <label class="field-label">
-                    {localized(bootstrap.language, "Sleep volume", "Sleep-Lautstärke")}
-                  </label>
-                  <strong>{sleepForm.volume}%</strong>
-                </div>
+              {sleepForm.duration === "custom" ? (
                 <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  value={sleepForm.volume}
-                  aria-label={localized(bootstrap.language, "Sleep volume", "Sleep-Lautstärke")}
+                  class="field-input"
+                  type="number"
+                  min="1"
+                  max="480"
+                  aria-label={localized(bootstrap.language, "Custom duration in minutes", "Benutzerdefinierte Dauer in Minuten")}
+                  value={sleepForm.customDuration}
                   onInput={(event) =>
                     setSleepForm((current) => ({
                       ...current,
-                      volume: Number((event.currentTarget as HTMLInputElement).value)
+                      customDuration: (event.currentTarget as HTMLInputElement).value
                     }))
                   }
                 />
+              ) : null}
+            </section>
+
+            <section>
+              <h3 class="group-title">{localized(bootstrap.language, "Fall asleep to", "Einschlafen mit")}</h3>
+              <div class="group">
+                {renderMusicRow(sleepForm.playlistUri, "", sleepRecents.recents)}
+                <DevicePicker
+                  title={t("device_label", localized(bootstrap.language, "Speaker", "Lautsprecher"))}
+                  devices={dashboard.devices}
+                  selectedKey={sleepForm.deviceName}
+                  savedName={sleepForm.deviceName}
+                  status={devicesStatus}
+                  offline={networkStatus === "offline"}
+                  onSelect={(device) => setSleepForm((current) => ({ ...current, deviceName: device.name }))}
+                  onRefresh={() => void refreshDashboard(true)}
+                  t={t}
+                  language={bootstrap.language}
+                />
+                <VolumeSlider
+                  label={localized(bootstrap.language, "Sleep volume", "Sleep-Lautstärke")}
+                  value={sleepForm.volume}
+                  onInput={(volume) => setSleepForm((current) => ({ ...current, volume }))}
+                />
+                <ToggleField
+                  label={localized(bootstrap.language, "Shuffle", "Zufällige Reihenfolge")}
+                  checked={sleepForm.shuffle}
+                  onChange={(checked) => setSleepForm((current) => ({ ...current, shuffle: checked }))}
+                />
               </div>
+            </section>
 
-              <ToggleField
-                label={t("shuffle", localized(bootstrap.language, "Shuffle", "Shuffle"))}
-                checked={sleepForm.shuffle}
-                onChange={(checked) => setSleepForm((current) => ({ ...current, shuffle: checked }))}
-              />
-
-              <LibraryPicker
-                enabled={settings.feature_flags.music_library}
-                offline={networkStatus === "offline"}
-                collections={collections}
-                artistDrilldown={artistDrilldown}
-                selectedUri={sleepForm.playlistUri}
-                currentSection={librarySection}
-                onSectionChange={(section) => {
-                  setLibrarySection(section);
-                  resetArtistDrilldown();
-                }}
-                onEnsureSection={(section) => void ensureLibrarySection(section)}
-                onRetrySection={(section) => void ensureLibrarySection(section)}
-                onSelect={handleLibrarySelect}
-                onOpenArtist={handleOpenArtist}
-                onSearchCatalog={handleCatalogSearch}
-                onCloseArtist={resetArtistDrilldown}
-                recents={sleepRecents.recents}
-                t={t}
-                language={bootstrap.language}
-              />
-
-              <div class="sheet-actions">
-                <button type="button" class="secondary-button" onClick={closeSurface}>
-                  {localized(bootstrap.language, "Cancel", "Abbrechen")}
-                </button>
-                <button
-                  type="button"
-                  class="primary-button"
-                  disabled={busyAction === "sleep"}
-                  onClick={() => void handleSleepStart()}
-                >
-                  {busyAction === "sleep"
-                    ? localized(bootstrap.language, "Starting...", "Startet...")
-                    : t("sleep_start", localized(bootstrap.language, "Start sleep", "Sleep starten"))}
-                </button>
-              </div>
-            </Fragment>
-          )}
-        </div>
+            <button
+              type="button"
+              class="primary-button"
+              disabled={busyAction === "sleep"}
+              onClick={() => void handleSleepStart()}
+            >
+              {busyAction === "sleep"
+                ? localized(bootstrap.language, "Starting...", "Startet...")
+                : localized(bootstrap.language, "Start sleep timer", "Sleep-Timer starten")}
+            </button>
+          </div>
+        )}
       </Sheet>
 
       <Sheet
@@ -2977,64 +2859,27 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
         open={surface === "play"}
         onClose={closeSurface}
         closeLabel={closeSheetLabel}
-        title={localized(bootstrap.language, "Play now", "Jetzt abspielen")}
+        title={localized(bootstrap.language, "Play music", "Musik abspielen")}
       >
         <div class="sheet-stack">
-          <DevicePicker
-            title={t("device_label", localized(bootstrap.language, "Speaker", "Lautsprecher"))}
-            devices={dashboard.devices}
-            selectedKey={playForm.deviceId}
-            status={devicesStatus}
-            offline={networkStatus === "offline"}
-            onSelect={(device) =>
-              setPlayForm((current) => {
-                const nextDeviceId = device.id || "";
-                writeLastDeviceId(nextDeviceId);
-                return {
-                  ...current,
-                  deviceId: nextDeviceId,
-                  deviceName: device.name
-                };
-              })
-            }
-            onRefresh={() => void refreshDashboard(true)}
-            t={t}
-            language={bootstrap.language}
-          />
-
-          <LibraryPicker
-            enabled={settings.feature_flags.music_library}
-            offline={networkStatus === "offline"}
-            collections={collections}
-            artistDrilldown={artistDrilldown}
-            selectedUri={playForm.contextUri}
-            currentSection={librarySection}
-            onSectionChange={(section) => {
-              setLibrarySection(section);
-              resetArtistDrilldown();
-            }}
-            onEnsureSection={(section) => void ensureLibrarySection(section)}
-            onRetrySection={(section) => void ensureLibrarySection(section)}
-            onSelect={handleLibrarySelect}
-            onQuickPlay={(item) => {
-              pendingRecentRef.current.play = item;
-              void handlePlayNow(item.uri);
-            }}
-            quickPlayBusy={busyAction === "play"}
-            quickPlayDisabled={networkStatus === "offline" || !playForm.deviceId}
-            onOpenArtist={handleOpenArtist}
-            onSearchCatalog={handleCatalogSearch}
-            onCloseArtist={resetArtistDrilldown}
-            recents={playRecents.recents}
-            t={t}
-            language={bootstrap.language}
-          />
-
-          <div class="sheet-actions sheet-actions-single">
-            <button type="button" class="secondary-button" onClick={closeSurface}>
-              {localized(bootstrap.language, "Cancel", "Abbrechen")}
-            </button>
+          <div class="group">
+            <DevicePicker
+              title={localized(bootstrap.language, "Play on", "Abspielen auf")}
+              devices={dashboard.devices}
+              selectedKey={playForm.deviceId}
+              status={devicesStatus}
+              offline={networkStatus === "offline"}
+              onSelect={(device) => {
+                const deviceId = device.id || "";
+                writeLastDeviceId(deviceId);
+                setPlayForm((current) => ({ ...current, deviceId, deviceName: device.name }));
+              }}
+              onRefresh={() => void refreshDashboard(true)}
+              t={t}
+              language={bootstrap.language}
+            />
           </div>
+          {renderLibraryPicker(playForm.contextUri, playRecents.recents, handleQuickPlay)}
         </div>
       </Sheet>
 
@@ -3043,349 +2888,320 @@ export function App({ bootstrap }: { bootstrap: AppBootstrap }) {
         open={surface === "settings"}
         onClose={closeSurface}
         closeLabel={closeSheetLabel}
-        variant="settings"
         title={localized(bootstrap.language, "Settings", "Einstellungen")}
       >
         <div class="sheet-stack" data-testid="settings-sheet">
-          <section class="settings-group settings-group-account">
-            <h3>{t("spotify_account", localized(bootstrap.language, "Spotify account", "Spotify-Konto"))}</h3>
-            {spotifySettingsStatus === "loading" ? (
-              <div class="state-card state-card-muted">
-                <p>{t("loading_account", localized(bootstrap.language, "Loading account...", "Lade Konto-Informationen..."))}</p>
-              </div>
-            ) : null}
-            {account.status === "missing_credentials" ? (
-              <div class="state-card state-card-muted">
-                <p>
-                  {account.errorMessage ||
-                    localized(
-                      bootstrap.language,
-                      "Client ID and Client Secret are missing.",
-                      "Client ID und Client Secret fehlen."
-                    )}
-                </p>
-              </div>
-            ) : null}
-            {account.status === "auth_required" ? (
-              <div class="state-card state-card-danger">
-                <p>
-                  {account.errorMessage ||
-                    t("status_auth_required", localized(bootstrap.language, "Spotify sign-in required", "Spotify-Anmeldung erforderlich"))}
-                </p>
-              </div>
-            ) : null}
-            {account.status === "offline" || account.status === "error" ? (
-              <div class="state-card state-card-danger">
-                <p>{account.errorMessage || t("account_error", localized(bootstrap.language, "Error loading account", "Fehler beim Laden des Kontos"))}</p>
-              </div>
-            ) : null}
-            {account.status === "connected" && account.profile ? (
-              <div class="account-card">
-                <div class="account-avatar">
-                  {safeAccountAvatar ? (
-                    <img src={safeAccountAvatar} alt="" loading="lazy" referrerPolicy="no-referrer" />
-                  ) : (
-                    icon("spotify", "icon icon-xl")
-                  )}
+          <section>
+            <h3 class="group-title">Spotify</h3>
+            <div class="group settings-group">
+              {account.status === "connected" && account.profile ? (
+                <div class="row account-card">
+                  <Artwork class="account-avatar" src={account.profile.avatar_url} fallback={icon("spotify")} />
+                  <span class="row-copy">
+                    <span class="row-title">{account.profile.display_name || "Spotify"}</span>
+                    <span class="row-meta">{account.profile.email || localized(bootstrap.language, "Connected", "Verbunden")}</span>
+                  </span>
+                  {account.profile.product === "premium" ? <span class="row-value">Premium</span> : null}
                 </div>
-                <div>
-                  <strong>{account.profile.display_name || "Spotify"}</strong>
-                  <p>{account.profile.email || localized(bootstrap.language, "Connected account", "Verbundenes Konto")}</p>
+              ) : (
+                <div class="row">
+                  <span class="row-copy">
+                    <span class="row-title">{localized(bootstrap.language, "Account", "Konto")}</span>
+                    <span class={`row-meta ${accountHasProblem ? "is-danger" : ""}`}>{accountMessage}</span>
+                  </span>
                 </div>
-                {account.profile.product === "premium" ? (
-                  <StatusPill tone="success" label="Premium" />
-                ) : null}
-              </div>
-            ) : null}
-
-            <div class="field-group">
-              <label class="field-label" for="spotify-client-id">
-                {localized(bootstrap.language, "Spotify Client ID", "Spotify Client ID")}
-              </label>
-              <div class="credential-input-shell">
-                {!spotifyForm.clientId && hasSpotifyClientId ? (
-                  <span
-                    id="spotify-client-id-display"
-                    class={`credential-display ${showClientId ? "is-revealed" : "is-masked"}`}
-                    aria-live="polite"
-                  >
-                    {clientIdStoredPreview}
+              )}
+              <button
+                type="button"
+                class="row row-action"
+                aria-expanded={credentialsVisible}
+                aria-controls="spotify-credentials"
+                data-testid="credentials-toggle"
+                onClick={() => setCredentialsOpen(!credentialsVisible)}
+              >
+                <span class="row-copy">
+                  <span class="row-title">{localized(bootstrap.language, "Credentials", "Zugangsdaten")}</span>
+                  <span class="row-meta">
+                    {localized(bootstrap.language, "Client ID, secret, token, username", "Client ID, Secret, Token, Benutzername")}
                   </span>
-                ) : null}
-                <input
-                  id="spotify-client-id"
-                  class="field-input credential-input"
-                  type={showClientId ? "text" : "password"}
-                  autoComplete="off"
-                  placeholder={!hasSpotifyClientId ? localized(bootstrap.language, "Not set", "Nicht gesetzt") : ""}
-                  value={spotifyForm.clientId}
-                  onInput={(event) =>
-                    handleSpotifyFieldChange("clientId", (event.currentTarget as HTMLInputElement).value)
-                  }
-                />
-                {canToggleClientIdVisibility ? (
-                  <button
-                    type="button"
-                    class="icon-button credential-visibility-toggle"
-                    aria-label={
-                      showClientId
-                        ? localized(bootstrap.language, "Hide Spotify Client ID", "Spotify Client ID ausblenden")
-                        : localized(bootstrap.language, "Show Spotify Client ID", "Spotify Client ID anzeigen")
-                    }
-                    aria-pressed={showClientId}
-                    aria-controls="spotify-client-id spotify-client-id-display"
-                    onClick={() => setShowClientId((current) => !current)}
-                  >
-                    {icon(showClientId ? "eye-off" : "eye")}
-                  </button>
-                ) : null}
-              </div>
-            </div>
+                </span>
+                <span class={`row-chevron ${credentialsVisible ? "is-open" : ""}`}>{icon("chevron")}</span>
+              </button>
+              {credentialsVisible ? (
+                <div id="spotify-credentials" class="credentials">
+                  <div class="field-group">
+                    <label class="field-label" for="spotify-client-id">
+                      Client ID
+                    </label>
+                    <div class="credential-input-shell">
+                      {!spotifyForm.clientId && hasSpotifyClientId ? (
+                        <span
+                          id="spotify-client-id-display"
+                          class={`credential-display ${showClientId ? "is-revealed" : "is-masked"}`}
+                          aria-live="polite"
+                        >
+                          {clientIdStoredPreview}
+                        </span>
+                      ) : null}
+                      <input
+                        id="spotify-client-id"
+                        class="field-input credential-input"
+                        type={showClientId ? "text" : "password"}
+                        autoComplete="off"
+                        placeholder={!hasSpotifyClientId ? localized(bootstrap.language, "Not set", "Nicht gesetzt") : ""}
+                        value={spotifyForm.clientId}
+                        onInput={(event) =>
+                          handleSpotifyFieldChange("clientId", (event.currentTarget as HTMLInputElement).value)
+                        }
+                      />
+                      {canToggleClientIdVisibility ? (
+                        <button
+                          type="button"
+                          class="icon-button credential-visibility-toggle"
+                          aria-label={
+                            showClientId
+                              ? localized(bootstrap.language, "Hide Spotify Client ID", "Spotify Client ID ausblenden")
+                              : localized(bootstrap.language, "Show Spotify Client ID", "Spotify Client ID anzeigen")
+                          }
+                          aria-pressed={showClientId}
+                          aria-controls="spotify-client-id spotify-client-id-display"
+                          onClick={() => setShowClientId((current) => !current)}
+                        >
+                          {icon(showClientId ? "eye-off" : "eye")}
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
 
-            <div class="field-group">
-              <label class="field-label" for="spotify-client-secret">
-                {localized(bootstrap.language, "Spotify Client Secret", "Spotify Client Secret")}
-              </label>
-              <div class="credential-input-shell">
-                {!spotifyForm.clientSecret && hasSpotifyClientSecret ? (
-                  <span
-                    id="spotify-client-secret-display"
-                    class={`credential-display ${showClientSecret ? "is-revealed" : "is-masked"}`}
-                    aria-live="polite"
-                  >
-                    {clientSecretStoredPreview}
-                  </span>
-                ) : null}
-                <input
-                  id="spotify-client-secret"
-                  class="field-input credential-input"
-                  type={showClientSecret ? "text" : "password"}
-                  autoComplete="off"
-                  placeholder={!hasSpotifyClientSecret ? localized(bootstrap.language, "Not set", "Nicht gesetzt") : ""}
-                  value={spotifyForm.clientSecret}
-                  onInput={(event) =>
-                    handleSpotifyFieldChange("clientSecret", (event.currentTarget as HTMLInputElement).value)
-                  }
-                />
-                {canToggleClientSecretVisibility ? (
-                  <button
-                    type="button"
-                    class="icon-button credential-visibility-toggle"
-                    aria-label={
-                      showClientSecret
-                        ? localized(bootstrap.language, "Hide Spotify Client Secret", "Spotify Client Secret ausblenden")
-                        : localized(bootstrap.language, "Show Spotify Client Secret", "Spotify Client Secret anzeigen")
-                    }
-                    aria-pressed={showClientSecret}
-                    aria-controls="spotify-client-secret spotify-client-secret-display"
-                    onClick={() => setShowClientSecret((current) => !current)}
-                  >
-                    {icon(showClientSecret ? "eye-off" : "eye")}
-                  </button>
-                ) : null}
-              </div>
-            </div>
+                  <div class="field-group">
+                    <label class="field-label" for="spotify-client-secret">
+                      Client Secret
+                    </label>
+                    <div class="credential-input-shell">
+                      {!spotifyForm.clientSecret && hasSpotifyClientSecret ? (
+                        <span
+                          id="spotify-client-secret-display"
+                          class={`credential-display ${showClientSecret ? "is-revealed" : "is-masked"}`}
+                          aria-live="polite"
+                        >
+                          {clientSecretStoredPreview}
+                        </span>
+                      ) : null}
+                      <input
+                        id="spotify-client-secret"
+                        class="field-input credential-input"
+                        type={showClientSecret ? "text" : "password"}
+                        autoComplete="off"
+                        placeholder={!hasSpotifyClientSecret ? localized(bootstrap.language, "Not set", "Nicht gesetzt") : ""}
+                        value={spotifyForm.clientSecret}
+                        onInput={(event) =>
+                          handleSpotifyFieldChange("clientSecret", (event.currentTarget as HTMLInputElement).value)
+                        }
+                      />
+                      {canToggleClientSecretVisibility ? (
+                        <button
+                          type="button"
+                          class="icon-button credential-visibility-toggle"
+                          aria-label={
+                            showClientSecret
+                              ? localized(bootstrap.language, "Hide Spotify Client Secret", "Spotify Client Secret ausblenden")
+                              : localized(bootstrap.language, "Show Spotify Client Secret", "Spotify Client Secret anzeigen")
+                          }
+                          aria-pressed={showClientSecret}
+                          aria-controls="spotify-client-secret spotify-client-secret-display"
+                          onClick={() => setShowClientSecret((current) => !current)}
+                        >
+                          {icon(showClientSecret ? "eye-off" : "eye")}
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
 
-            <div class="field-group">
-              <label class="field-label" for="spotify-refresh-token">
-                {localized(bootstrap.language, "Spotify Refresh Token", "Spotify Refresh Token")}
-              </label>
-              <div class="credential-input-shell">
-                {!spotifyForm.refreshToken && hasSpotifyRefreshToken ? (
-                  <span
-                    id="spotify-refresh-token-display"
-                    class={`credential-display ${showRefreshToken ? "is-revealed" : "is-masked"}`}
-                    aria-live="polite"
-                  >
-                    {refreshTokenStoredPreview}
-                  </span>
-                ) : null}
-                <input
-                  id="spotify-refresh-token"
-                  class="field-input credential-input"
-                  type={showRefreshToken ? "text" : "password"}
-                  autoComplete="off"
-                  placeholder={!hasSpotifyRefreshToken ? localized(bootstrap.language, "Optional fallback: paste token manually", "Optional: Token manuell einfügen") : ""}
-                  value={spotifyForm.refreshToken}
-                  onInput={(event) =>
-                    handleSpotifyFieldChange("refreshToken", (event.currentTarget as HTMLInputElement).value)
-                  }
-                />
-                {canToggleRefreshTokenVisibility ? (
-                  <button
-                    type="button"
-                    class="icon-button credential-visibility-toggle"
-                    aria-label={
-                      showRefreshToken
-                        ? localized(bootstrap.language, "Hide Spotify Refresh Token", "Spotify Refresh Token ausblenden")
-                        : localized(bootstrap.language, "Show Spotify Refresh Token", "Spotify Refresh Token anzeigen")
-                    }
-                    aria-pressed={showRefreshToken}
-                    aria-controls="spotify-refresh-token spotify-refresh-token-display"
-                    onClick={() => setShowRefreshToken((current) => !current)}
-                  >
-                    {icon(showRefreshToken ? "eye-off" : "eye")}
-                  </button>
-                ) : null}
-              </div>
-            </div>
+                  <div class="field-group">
+                    <label class="field-label" for="spotify-refresh-token">
+                      Refresh Token
+                    </label>
+                    <div class="credential-input-shell">
+                      {!spotifyForm.refreshToken && hasSpotifyRefreshToken ? (
+                        <span
+                          id="spotify-refresh-token-display"
+                          class={`credential-display ${showRefreshToken ? "is-revealed" : "is-masked"}`}
+                          aria-live="polite"
+                        >
+                          {refreshTokenStoredPreview}
+                        </span>
+                      ) : null}
+                      <input
+                        id="spotify-refresh-token"
+                        class="field-input credential-input"
+                        type={showRefreshToken ? "text" : "password"}
+                        autoComplete="off"
+                        placeholder={!hasSpotifyRefreshToken ? localized(bootstrap.language, "Optional fallback: paste token manually", "Optional: Token manuell einfügen") : ""}
+                        value={spotifyForm.refreshToken}
+                        onInput={(event) =>
+                          handleSpotifyFieldChange("refreshToken", (event.currentTarget as HTMLInputElement).value)
+                        }
+                      />
+                      {canToggleRefreshTokenVisibility ? (
+                        <button
+                          type="button"
+                          class="icon-button credential-visibility-toggle"
+                          aria-label={
+                            showRefreshToken
+                              ? localized(bootstrap.language, "Hide Spotify Refresh Token", "Spotify Refresh Token ausblenden")
+                              : localized(bootstrap.language, "Show Spotify Refresh Token", "Spotify Refresh Token anzeigen")
+                          }
+                          aria-pressed={showRefreshToken}
+                          aria-controls="spotify-refresh-token spotify-refresh-token-display"
+                          onClick={() => setShowRefreshToken((current) => !current)}
+                        >
+                          {icon(showRefreshToken ? "eye-off" : "eye")}
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
 
-            <div class="field-group">
-              <label class="field-label" for="spotify-username">
-                {localized(bootstrap.language, "Spotify Username", "Spotify Benutzername")}
-              </label>
-              <input
-                id="spotify-username"
-                class="field-input"
-                type="text"
-                autoComplete="off"
-                placeholder={localized(bootstrap.language, "Spotify username", "Spotify Benutzername")}
-                value={spotifyForm.username}
-                onInput={(event) =>
-                  handleSpotifyFieldChange("username", (event.currentTarget as HTMLInputElement).value)
-                }
+                  <div class="field-group">
+                    <label class="field-label" for="spotify-username">
+                      {localized(bootstrap.language, "Username", "Benutzername")}
+                    </label>
+                    <input
+                      id="spotify-username"
+                      class="field-input"
+                      type="text"
+                      autoComplete="off"
+                      placeholder={localized(bootstrap.language, "Spotify username", "Spotify Benutzername")}
+                      value={spotifyForm.username}
+                      onInput={(event) =>
+                        handleSpotifyFieldChange("username", (event.currentTarget as HTMLInputElement).value)
+                      }
+                    />
+                  </div>
+
+                  <div class="sheet-actions">
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      disabled={spotifyReloadDisabled}
+                      onClick={() => void handleSpotifyReload()}
+                    >
+                      {spotifyReloadDisabled
+                        ? localized(bootstrap.language, "Reloading...", "Lädt neu...")
+                        : localized(bootstrap.language, "Reload status", "Status neu laden")}
+                    </button>
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      onClick={handleSpotifyConnect}
+                    >
+                      {localized(bootstrap.language, "Connect Spotify", "Mit Spotify verbinden")}
+                    </button>
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      disabled={spotifyDisconnectDisabled || !hasSpotifyRefreshToken}
+                      onClick={() => void handleSpotifyDisconnect()}
+                    >
+                      {spotifyDisconnectDisabled
+                        ? localized(bootstrap.language, "Disconnecting...", "Trennt...")
+                        : localized(bootstrap.language, "Disconnect", "Trennen")}
+                    </button>
+                    <button
+                      type="button"
+                      class="primary-button"
+                      disabled={spotifySaveDisabled}
+                      onClick={() => void handleSpotifySettingsSave()}
+                    >
+                      {spotifySaveDisabled
+                        ? localized(bootstrap.language, "Saving...", "Speichert...")
+                        : localized(bootstrap.language, "Save credentials", "Zugangsdaten speichern")}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </section>
+
+          <section>
+            <h3 class="group-title">{localized(bootstrap.language, "Home screen", "Startseite")}</h3>
+            <div class="group settings-group">
+              <ToggleField
+                label={localized(bootstrap.language, "Show sleep timer", "Sleep-Timer anzeigen")}
+                checked={settings.feature_flags.sleep_timer}
+                onChange={(checked) => void updateSetting("feature_flags.sleep_timer", checked)}
+              />
+              <ToggleField
+                label={localized(bootstrap.language, "Show music selection", "Musikauswahl anzeigen")}
+                description={localized(
+                  bootstrap.language,
+                  "Also applies to the alarm and sleep timer",
+                  "Gilt auch für Wecker und Sleep-Timer"
+                )}
+                checked={settings.feature_flags.music_library}
+                onChange={(checked) => void updateSetting("feature_flags.music_library", checked)}
               />
             </div>
-
-            <div class="sheet-actions">
-              <button
-                type="button"
-                class="secondary-button"
-                disabled={spotifyReloadDisabled}
-                onClick={() => void handleSpotifyReload()}
-              >
-                {spotifyReloadDisabled
-                  ? localized(bootstrap.language, "Reloading...", "Lädt neu...")
-                  : localized(bootstrap.language, "Reload status", "Status neu laden")}
-              </button>
-              <button
-                type="button"
-                class="secondary-button"
-                onClick={handleSpotifyConnect}
-              >
-                {localized(bootstrap.language, "Connect Spotify", "Mit Spotify verbinden")}
-              </button>
-              <button
-                type="button"
-                class="secondary-button"
-                disabled={spotifyDisconnectDisabled || !hasSpotifyRefreshToken}
-                onClick={() => void handleSpotifyDisconnect()}
-              >
-                {spotifyDisconnectDisabled
-                  ? localized(bootstrap.language, "Disconnecting...", "Trennt...")
-                  : localized(bootstrap.language, "Disconnect", "Trennen")}
-              </button>
-              <button
-                type="button"
-                class="primary-button"
-                disabled={spotifySaveDisabled}
-                onClick={() => void handleSpotifySettingsSave()}
-              >
-                {spotifySaveDisabled
-                  ? localized(bootstrap.language, "Saving...", "Speichert...")
-                  : localized(bootstrap.language, "Save credentials", "Zugangsdaten speichern")}
-              </button>
-            </div>
           </section>
 
-          <section class="settings-group settings-group-features">
-            <h3>{t("feature_flags", localized(bootstrap.language, "Features", "Funktionen"))}</h3>
-            <ToggleField
-              label={localized(bootstrap.language, "Sleep timer surface", "Sleep-Timer Oberfläche")}
-              description={localized(
-                bootstrap.language,
-                "Keep the dedicated sleep flow visible on the dashboard.",
-                "Die dedizierte Sleep-Oberfläche im Dashboard sichtbar halten."
-              )}
-              checked={settings.feature_flags.sleep_timer}
-              onChange={(checked) => void updateSetting("feature_flags.sleep_timer", checked)}
-            />
-            <ToggleField
-              label={localized(bootstrap.language, "Music browsing", "Musik-Browsing")}
-              description={localized(
-                bootstrap.language,
-                "Enable the quick music picker used by alarm, sleep and play now.",
-                "Den schnellen Musik-Picker für Wecker, Sleep und Jetzt abspielen aktivieren."
-              )}
-              checked={settings.feature_flags.music_library}
-              onChange={(checked) => void updateSetting("feature_flags.music_library", checked)}
-            />
-          </section>
-
-          <section class="settings-group settings-group-preferences">
-            <h3>{localized(bootstrap.language, "Preferences", "Präferenzen")}</h3>
-            <div class="field-group">
-              <label class="field-label" for="settings-language">
-                {t("language_label", localized(bootstrap.language, "Language", "Sprache"))}
-              </label>
-              <CustomSelect
+          <section>
+            <h3 class="group-title">{localized(bootstrap.language, "Appearance", "Darstellung")}</h3>
+            <div class="group settings-group">
+              <SelectRow
                 id="settings-language"
+                label={t("language_label", localized(bootstrap.language, "Language", "Sprache"))}
                 value={settings.app.language}
                 options={[
                   { value: "de", label: "Deutsch" },
                   { value: "en", label: "English" }
                 ]}
-                onChange={(val) => void updateSetting("app.language", val)}
+                onChange={(value) => void updateSetting("app.language", value)}
+              />
+              <ToggleField
+                label={localized(bootstrap.language, "Pure black", "Tiefschwarz")}
+                description={localized(bootstrap.language, "For OLED displays", "Für OLED-Displays")}
+                checked={oledTheme}
+                onChange={setOledTheme}
               />
             </div>
+          </section>
 
-            <div class="range-field">
-              <div class="field-label-row">
-                <label class="field-label">
-                  {t("default_volume_label", localized(bootstrap.language, "Default volume", "Standard-Lautstärke"))}
-                </label>
-                <strong>{settings.app.default_volume}%</strong>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="100"
+          <section>
+            <h3 class="group-title">
+              {t("default_volume_label", localized(bootstrap.language, "Default volume", "Standard-Lautstärke"))}
+            </h3>
+            <div class="group settings-group">
+              <VolumeSlider
+                label={t("default_volume_label", localized(bootstrap.language, "Default volume", "Standard-Lautstärke"))}
                 value={settings.app.default_volume}
-                aria-label={t("default_volume_label", localized(bootstrap.language, "Default volume", "Standard-Lautstärke"))}
-                onInput={(event) =>
-                  setSettings((current) => ({
-                    ...current,
-                    app: {
-                      ...current.app,
-                      default_volume: Number((event.currentTarget as HTMLInputElement).value)
-                    }
-                  }))
+                onInput={(value) =>
+                  setSettings((current) => ({ ...current, app: { ...current.app, default_volume: value } }))
                 }
-                onChange={(event) =>
-                  void updateSetting(
-                    "app.default_volume",
-                    Number((event.currentTarget as HTMLInputElement).value)
-                  )
-                }
+                onCommit={(value) => void updateSetting("app.default_volume", value)}
               />
             </div>
+          </section>
 
-            <ToggleField
-              label={t("oled_mode_label", localized(bootstrap.language, "OLED mode", "OLED-Modus"))}
-              description={localized(
-                bootstrap.language,
-                "Switch the palette to deeper blacks for always-on displays.",
-                "Die Palette für Always-on-Displays auf tiefere Schwarztöne umstellen."
-              )}
-              checked={oledTheme}
-              onChange={(checked) => setOledTheme(checked)}
-            />
-            <div class="settings-maintenance-row">
+          <section>
+            <h3 class="group-title">{localized(bootstrap.language, "Maintenance", "Wartung")}</h3>
+            <div class="group settings-group">
               <button
                 type="button"
-                class="secondary-button"
+                class="row row-action"
                 disabled={busyAction === "clear-cache"}
                 onClick={() => void handleClearCache()}
               >
-                {busyAction === "clear-cache"
-                  ? localized(bootstrap.language, "Clearing cache...", "Cache wird geleert...")
-                  : t("clear_cache_btn", localized(bootstrap.language, "Clear cache", "Cache leeren"))}
+                <span class="row-title">
+                  {busyAction === "clear-cache"
+                    ? localized(bootstrap.language, "Clearing cache...", "Zwischenspeicher wird geleert...")
+                    : localized(bootstrap.language, "Clear cache", "Zwischenspeicher leeren")}
+                </span>
               </button>
-              <span class="settings-meta-inline">
-                {settings.environment} · v{bootstrap.app.version}
-              </span>
             </div>
           </section>
+          <p class="sheet-note">
+            SpotiPi {bootstrap.app.version}
+            {settings.environment === "production" ? "" : ` · ${settings.environment}`}
+          </p>
         </div>
       </Sheet>
     </Fragment>
