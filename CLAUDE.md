@@ -60,11 +60,15 @@ pytest tests/test_docker_assets.py    # keeps Dockerfile/compose/entrypoint cons
   `CHANGELOG.md` entry. The frontend footer reads it from the server-injected bootstrap payload
   (`bootstrap.app.version`, set in `src/routes/main.py` from `version.py`), and the `/healthz`
   endpoint returns it — no frontend rebuild needed for a version change.
-- **Post-push deploy: reserved for a human — `/ship-it` must NOT run it.** Report the deploy as pending
-  with the command `./scripts/deploy_docker.sh` and stop there. The script is tracked and never touches
-  the Pi's `data/` (config, cache, secrets). Do not use the rsync script `deploy_to_pi.sh` for pi5: it
-  targets the old systemd installation, and stale per-machine copies of it wiped the live alarm config
-  twice (2026-06-15 and 2026-06-17).
+- **Post-push deploy: `/ship-it` runs `./scripts/deploy_docker.sh`** after a successful push, without
+  asking (released by Michi 2026-12-22). Condition: the pushed commits touch something that ends up in
+  the container: `src/`, `static/`, `templates/`, `run.py`, `requirements.txt`,
+  `config/default_config.json`, `scripts/run_alarm.sh`, `Dockerfile`, `.dockerignore`, `compose.yaml` or
+  `deploy/docker/`. Otherwise skip it and say so. Exit code 0 means the new version answers on
+  `/healthz`; anything else is a failed deploy: report it with the printed way back, do not roll back
+  on your own. The script never touches the Pi's `data/` (config, cache, secrets). Never use the rsync
+  script `deploy_to_pi.sh` for pi5: it targets the old systemd installation, and stale per-machine
+  copies of it wiped the live alarm config twice (2026-06-15 and 2026-06-17).
 
 ## Architecture
 

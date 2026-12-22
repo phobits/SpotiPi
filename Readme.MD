@@ -15,7 +15,8 @@ Smart Spotify alarm clock and sleep timer for Raspberry Pi.
 - Raspberry Pi optimized defaults and low-power toggles
 - Resilient alarm scheduler with catch-up behavior
 - One-time or recurring alarms (daily, weekdays, or individual days of the week)
-- Encrypted token storage and restricted token file permissions
+- Restricted token file permissions; the cached token is obfuscated, or encrypted if the optional `cryptography` package is installed
+- Requests from foreign websites and unknown host names are rejected, LAN use needs no login
 
 ## Current Runtime Contract
 
@@ -269,11 +270,6 @@ npm run test:e2e
 ```
 
 Performance budget details: [`docs/FRONTEND_PERFORMANCE_BUDGET.md`](docs/FRONTEND_PERFORMANCE_BUDGET.md)
-
-Current baseline as of 2026-07-06:
-
-- `pytest`: `243 passed, 2 skipped`
-- `npm run test:e2e`: `69 passed`
 
 Optional local quality checks:
 

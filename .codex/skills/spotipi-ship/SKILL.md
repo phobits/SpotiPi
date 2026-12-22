@@ -41,4 +41,4 @@ Use this skill to ship repository changes in a repeatable, fail-fast flow.
 
 ## Reference
 
-- Canonical project ship requirements: the "Shipping" section of `CLAUDE.md` (version source `src/version.py`, quality gates, deploy via `./scripts/deploy_docker.sh`, reserved for a human).
+- Canonical project ship requirements: the "Shipping" section of `CLAUDE.md` (version source `src/version.py`, quality gates, post-push deploy via `./scripts/deploy_docker.sh`).
