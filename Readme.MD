@@ -103,7 +103,7 @@ python generate_token.py
 ./deploy/install.sh
 ```
 
-From your dev machine (sync + restart service):
+From your dev machine (sync + restart service; for Docker see below):
 
 ```bash
 cp scripts/deploy_to_pi.sh.example scripts/deploy_to_pi.sh
@@ -150,7 +150,17 @@ container on an update. Read them with `docker logs spotipi` (current container)
 `journalctl CONTAINER_NAME=spotipi` (also older containers; a persistent journal needs `Storage=persistent`
 in journald, Raspberry Pi OS keeps it in RAM by default). `/tmp` is a tmpfs, so `sleep_status.json` and
 `snooze_status.json` reset on restart (same as a reboot of the systemd setup). The container port is fixed at 5000; change the host
-side in `compose.yaml` (`ports`). Update with `git pull && docker compose up -d --build`.
+side in `compose.yaml` (`ports`).
+
+Update from your dev machine (deploys what is pushed; `data/` and `spotipi.env` stay untouched):
+
+```bash
+./scripts/deploy_docker.sh --check   # show running version and pending commits, change nothing
+./scripts/deploy_docker.sh           # pull, rebuild, wait until the new version answers
+```
+
+Defaults are `pi@pi5.local` and `/home/pi/apps/spotipi`; override them with `SPOTIPI_PI_HOST` and
+`SPOTIPI_PI_PATH` (e.g. `/home/pi/spotipi` for the clone location above). Directly on the Pi, `git pull && docker compose up -d --build` does the same.
 
 Migrating from a systemd installation: copy the old `~/.spotipi/.env` to `data/secrets/.env` and
 `config/production.json` to `data/config/production.json`, then run `chmod 600 data/secrets/.env`.

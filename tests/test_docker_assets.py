@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -110,3 +111,16 @@ def test_env_example_covers_required_keys():
     assert "SPOTIPI_TIMEZONE" in active_keys
     for secret in ("SPOTIFY_CLIENT_SECRET", "SPOTIFY_REFRESH_TOKEN", "SPOTIPI_ADMIN_PASSWORD"):
         assert secret not in active_keys, f"{secret} must stay commented out in the template"
+
+
+def test_docker_deploy_script_is_safe():
+    script = ROOT / "scripts" / "deploy_docker.sh"
+    assert os.access(script, os.X_OK), "deploy_docker.sh must be executable (git mode 100755)"
+    assert subprocess.run(["bash", "-n", str(script)], check=False).returncode == 0
+    code = "\n".join(line for line in script.read_text(encoding="utf-8").splitlines() if not line.startswith("#"))
+    # The live config in data/ is device-owned: update via git only, never sync or clean files.
+    assert "merge --ff-only" in code
+    for forbidden in ("rsync", "scp ", "git clean", "rm -"):
+        assert forbidden not in code
+    # The preview must stop before anything changes on the Pi.
+    assert code.index('"$mode" = "check"') < code.index("merge --ff-only") < code.index("docker compose up -d --build --quiet-pull")

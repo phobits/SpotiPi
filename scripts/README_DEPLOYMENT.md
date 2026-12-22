@@ -1,5 +1,8 @@
 # Raspberry Pi Deployment Script
 
+**Docker installation (Raspberry Pi 5):** use the tracked `./scripts/deploy_docker.sh` (`--check` for a
+read-only preview), see the Readme section "Docker Setup". Everything below is for the systemd installation.
+
 Local Pi deployment settings are kept out of git.
 
 ## Files

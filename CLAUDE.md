@@ -30,9 +30,10 @@ npm run test:e2e                      # Playwright E2E tests
 ./scripts/local_server.sh stop
 ./scripts/local_server.sh logs -f
 
-# Deploy to Pi
-cp scripts/deploy_to_pi.sh.example scripts/deploy_to_pi.sh  # first time only
-./scripts/deploy_to_pi.sh
+# Deploy to the live Pi (pi5, Docker); deploys what is pushed, not the working tree
+./scripts/deploy_docker.sh --check    # read-only: running version + pending commits
+./scripts/deploy_docker.sh            # pull, rebuild, wait for the new version on /healthz
+# scripts/deploy_to_pi.sh.example is the rsync/systemd variant for non-Docker installations
 
 # Docker (Raspberry Pi 5, see Readme "Docker Setup")
 docker compose up -d --build          # Dockerfile + compose.yaml, data in ./data, env in spotipi.env
@@ -60,14 +61,10 @@ pytest tests/test_docker_assets.py    # keeps Dockerfile/compose/entrypoint cons
   (`bootstrap.app.version`, set in `src/routes/main.py` from `version.py`), and the `/healthz`
   endpoint returns it — no frontend rebuild needed for a version change.
 - **Post-push deploy: reserved for a human — `/ship-it` must NOT run it.** Report the deploy as pending
-  and stop there. `scripts/deploy_to_pi.sh` is a git-ignored per-machine copy of
-  `deploy_to_pi.sh.example`, so a fix in the tracked example says nothing about the copy on *this*
-  Mac. That exact gap has clobbered the Pi's live `config/production.json` twice (2026-06-15, and
-  again on 2026-06-17 when a stale local copy lacked the `--exclude=config/*.json` lines) — the
-  alarm was wiped both times, and the live values were never in git, so recovery meant re-entering
-  them by hand in the web UI. Before deploying, verify by eye that the local script carries both
-  `--exclude=config/production.json` and `--exclude=config/development.json`, then run it yourself.
-  Lift this reservation only once the deploy script is hardened and no longer per-machine.
+  with the command `./scripts/deploy_docker.sh` and stop there. The script is tracked and never touches
+  the Pi's `data/` (config, cache, secrets). Do not use the rsync script `deploy_to_pi.sh` for pi5: it
+  targets the old systemd installation, and stale per-machine copies of it wiped the live alarm config
+  twice (2026-06-15 and 2026-06-17).
 
 ## Architecture
 

@@ -1,5 +1,7 @@
 # 🚀 SpotiPi Deployment Anleitung
 
+> **Docker auf dem Raspberry Pi 5:** Deploy mit `./scripts/deploy_docker.sh`, siehe Readme, Abschnitt "Docker Setup". Dieses Dokument beschreibt die systemd-Installation.
+
 Umfassende Anleitung für die Einrichtung und Verwaltung des SpotiPi Deployments auf dem Raspberry Pi.
 
 ## 📋 Inhaltsverzeichnis
