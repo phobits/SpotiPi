@@ -114,11 +114,28 @@ def test_fade_survives_single_stale_silence(fade_env):
     assert fade_env["volumes"] == ALL_STEPS
 
 
-def test_fade_ignores_mute_without_prior_audible_read(fade_env):
-    # Stale reads may echo the 0% preset for a while: never a button press.
+def test_fade_aborts_on_mute_right_after_first_step(fade_env):
+    # 2026-12-23: muted before any read showed an audible volume. The ramp ran
+    # on and un-muted the speaker with every step.
     fade_env["reads"] = [_playing(0)]
+    assert _run(fade_env) is True
+    assert fade_env["volumes"] == [5]
+
+
+def test_fade_survives_single_late_preset_echo(fade_env):
+    # One late 0% read after the first step is not a button press yet.
+    fade_env["reads"] = [_playing(0), _playing(0), _playing(5)]
     assert _run(fade_env) is False
     assert fade_env["volumes"] == ALL_STEPS
+
+
+def test_fade_ignores_zero_volume_while_steps_are_refused(fade_env, monkeypatch):
+    # No step was accepted, so 0% is still the preset and nobody muted.
+    refused: List[int] = []
+    monkeypatch.setattr(alarm, "set_volume", lambda token, volume, device_id: refused.append(volume) or False)
+    fade_env["reads"] = [_playing(0)]
+    assert _run(fade_env) is False
+    assert refused == ALL_STEPS
 
 
 def test_fade_ignores_empty_and_foreign_reads(fade_env):

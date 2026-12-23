@@ -30,8 +30,9 @@ alarm's own playlist is the active context on the alarm device. If the user
 actively plays something else (different context/device), the session ends
 (= dismissed). Powering the speaker off while the alarm plays audibly also
 dismisses: Spotify then reports no active player at all (``/me/player`` 204)
-right after a "playing" read, without the paused step a pause or mute shows. The window also auto-expires after ``snooze_window_minutes`` and
-can be stopped explicitly via :func:`stop_snooze_session`.
+right after a "playing" read, or after one paused read at unchanged volume. The
+window also auto-expires after ``snooze_window_minutes`` and can be stopped
+explicitly via :func:`stop_snooze_session`.
 """
 
 import datetime
@@ -90,6 +91,9 @@ MUTE_THRESHOLD = 3
 # playing, followed by POWER_OFF_READS consecutive 204 reads, ends the session
 # instead of snoozing. Not acted on inside the startup settle window, where
 # stale 204 reads are known to occur — there it stays a plain snooze.
+# A poll can also catch the shutdown halfway: one read with is_playing False at
+# unchanged volume, then 204 (2026-12-23). The snooze button mutes (volume 0,
+# is_playing True), so that single read may precede the 204 streak as well.
 POWER_OFF_READS = 2
 
 # Poll cadence (seconds)
@@ -426,6 +430,9 @@ def _monitor_snooze(epoch: int) -> None:
     # silence streak started with a 204 directly after an audible "playing".
     last_verdict: Optional[str] = None
     power_off_streak = 0
+    # The previous read was a pause at audible volume directly after "playing":
+    # possibly a radio caught while switching off.
+    maybe_switching_off = False
     # Consecutive "never heard" reads (204, or a real pause with is_playing
     # False) before the alarm was ever confirmed playing.
     unheard_streak = 0
@@ -473,6 +480,7 @@ def _monitor_snooze(epoch: int) -> None:
                 # that precedes a power-off once the alarm is re-armed.
                 last_verdict = None
                 power_off_streak = 0
+                maybe_switching_off = False
                 unheard_streak = 0
                 resume_at = status.get("resume_at") or 0
                 _pb_device = (playback or {}).get("device") or {}
@@ -536,6 +544,13 @@ def _monitor_snooze(epoch: int) -> None:
                 "power_off_streak": power_off_streak,
             })
             previous_verdict, last_verdict = last_verdict, verdict
+            was_switching_off = maybe_switching_off
+            maybe_switching_off = (
+                verdict == "paused"
+                and previous_verdict == "playing"
+                and not bool((playback or {}).get("is_playing"))
+                and (_device.get("volume_percent") or 0) > MUTE_THRESHOLD
+            )
             # "Never heard": no player at all, or a paused player (is_playing
             # False) — not a mute, which keeps is_playing True at volume 0 and
             # is what the hardware snooze button does.
@@ -577,11 +592,11 @@ def _monitor_snooze(epoch: int) -> None:
                 )
                 if verdict == "gone" and (
                     power_off_streak > 0
-                    or (previous_verdict == "playing" and past_startup)
+                    or ((previous_verdict == "playing" or was_switching_off) and past_startup)
                 ):
                     power_off_streak += 1
                 else:
-                    # A pause/mute in the streak means a snooze press, not a power-off.
+                    # A mute, or a pause that lasts, means a snooze press, not a power-off.
                     power_off_streak = 0
                 if power_off_streak >= POWER_OFF_READS:
                     # No Spotify command here: any request (e.g. the snooze pause)

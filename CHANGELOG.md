@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.13.1] - 2026-12-23
+
+### 🐛 Fixed
+- **Snooze works from the first seconds of the fade-in.** A mute only counted after a read had shown an audible volume. Pressing the button right after the first step was missed, and every further step un-muted the speaker (2026-12-23). A mute now counts as soon as the first audible step was accepted, still confirmed by a second read.
+- **Switching the radio off ends the alarm even when a poll catches it halfway.** Spotify then reports one paused read at unchanged volume before the player disappears. That was taken for a snooze, and the alarm came back 9 minutes later (2026-12-23).
+
 ## [1.13.0] - 2026-12-22
 
 ### ✨ Changed

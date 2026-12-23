@@ -670,6 +670,7 @@ def test_monitor_arms_after_settle_window_without_confirmed_play(temp_status, mo
 
 MUTED = {"is_playing": True, "device": {"id": "dev1", "volume_percent": 0}, "context": {"uri": "spotify:playlist:p"}}
 PAUSED = {"is_playing": False, "device": {"id": "dev1", "volume_percent": 45}, "context": {"uri": "spotify:playlist:p"}}
+PAUSED_AT_ZERO = {"is_playing": False, "device": {"id": "dev1", "volume_percent": 0}, "context": {"uri": "spotify:playlist:p"}}
 
 
 def _stop_reasons(probes):
@@ -691,11 +692,34 @@ def test_monitor_power_off_dismisses_without_spotify_command(temp_status, monkey
 @pytest.mark.parametrize("script", [
     [PLAYING, MUTED, None],
     [PLAYING, None, MUTED],
-    [PLAYING, PAUSED, None],
+    [PLAYING, PAUSED, PAUSED],
+    [PLAYING, PAUSED, None, PAUSED],
+    [PLAYING, PAUSED, None, MUTED],
+    [PLAYING, PAUSED_AT_ZERO, None],
     [PLAYING, None, PAUSED],
 ])
 def test_monitor_204_mixed_with_pause_or_mute_snoozes(temp_status, monkeypatch, snooze_probes, script):
     writes = _drive_monitor(monkeypatch, temp_status, _armed_initial(), script)
+    assert len([w for w in writes if w.get("state") == "snoozing"]) == 1
+    assert "power_off" not in _stop_reasons(snooze_probes)
+
+
+def test_monitor_power_off_caught_halfway_dismisses(temp_status, monkeypatch, snooze_probes):
+    # 2026-12-23 08:48: the poll caught the radio while it switched off (paused
+    # at volume 45), then 204. It was snoozed, and the pause command woke the
+    # radio, so the alarm rang again 9 minutes later.
+    calls = []
+    writes = _drive_monitor(
+        monkeypatch, temp_status, _armed_initial(), [PLAYING, PAUSED, None, None], calls,
+    )
+    assert _stop_reasons(snooze_probes) == ["power_off"]
+    assert not any(w.get("state") == "snoozing" for w in writes)
+    assert calls == []
+
+
+def test_monitor_pause_then_204_inside_startup_window_snoozes(temp_status, monkeypatch, snooze_probes):
+    initial = _armed_initial(alarm_started_at=time.time())
+    writes = _drive_monitor(monkeypatch, temp_status, initial, [PLAYING, PAUSED, None])
     assert len([w for w in writes if w.get("state") == "snoozing"]) == 1
     assert "power_off" not in _stop_reasons(snooze_probes)
 

@@ -70,8 +70,9 @@ def _fade_playback_verdict(
     starts /me/player reads are often stale: ``seen_playing`` sticks once the
     device reported ``is_playing`` (until then a paused read is likely the
     pre-start transport state, not a button press), and ``heard_audible``
-    sticks once the device reported a volume above ``MUTE_THRESHOLD`` (until
-    then a low-volume read may echo the 0% fade preset). Empty/foreign reads
+    sticks once the device reported a volume above ``MUTE_THRESHOLD`` or the
+    caller had an audible fade step accepted (until then a low-volume read may
+    echo the 0% fade preset). Empty/foreign reads
     are ignored (unlike in the armed snooze monitor) because seconds after a
     verified playback start they are almost always stale; the monitor still
     catches real takeovers once the fade is over.
@@ -177,6 +178,12 @@ def _run_fade_in(
                 "execute_fade_step",
                 extra={"volume": v, "step_index": idx, "total_steps": len(volumes)},
             )
+            # From here on a 0% read is a mute, not the preset echo. Waiting for
+            # an audible *read* instead missed a press right after the first
+            # step: every further step un-muted the speaker (2026-12-23). A
+            # single late read is still absorbed by the confirming second one.
+            if v > MUTE_THRESHOLD:
+                heard_audible = True
         else:
             log(f"⚠️ Volume set attempt to {v}% - Spotify API refused value")
             log_alarm_probe(
