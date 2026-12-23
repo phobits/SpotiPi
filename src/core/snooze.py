@@ -89,8 +89,9 @@ MUTE_THRESHOLD = 3
 # plays flips /me/player straight from "playing" to 204 (no active player);
 # a pause or mute keeps the player visible. So: an armed read that was audibly
 # playing, followed by POWER_OFF_READS consecutive 204 reads, ends the session
-# instead of snoozing. Not acted on inside the startup settle window, where
-# stale 204 reads are known to occur — there it stays a plain snooze.
+# instead of snoozing. Inside the startup settle window, where stale 204 reads
+# are known to occur, the monitor only waits: 204 reads that outlast the window
+# end the session, a player that comes back carries on.
 # A poll can also catch the shutdown halfway: one read with is_playing False at
 # unchanged volume, then 204 (2026-12-23). The snooze button mutes (volume 0,
 # is_playing True), so that single read may precede the 204 streak as well.
@@ -127,6 +128,11 @@ _STATUS_CACHE_TTL = max(1.0, float(os.getenv('SPOTIPI_SNOOZE_STATUS_TTL', '5.0')
 _MONITOR_LOCK = Lock()
 _monitor_epoch = 0
 _monitor_thread: Optional[Thread] = None
+
+# True once the fade-in raised the volume of the current alarm to an audible
+# level while the speaker was playing. Tells a radio switched off by the user
+# from a start that was lost before anybody could hear it.
+_fade_was_audible = False
 
 
 # ---------------------------------------------------------------------------
@@ -226,6 +232,12 @@ def get_snooze_status() -> Dict[str, Any]:
 # Session lifecycle
 # ---------------------------------------------------------------------------
 
+def mark_alarm_audible() -> None:
+    """Called by the fade-in when an audible volume step was accepted."""
+    global _fade_was_audible
+    _fade_was_audible = True
+
+
 def start_snooze_session(
     *,
     device_id: Optional[str],
@@ -241,6 +253,8 @@ def start_snooze_session(
     Called right after an alarm successfully started playback. Captures the
     alarm context so the monitor can recognise "our" playback later.
     """
+    global _fade_was_audible
+    _fade_was_audible = False
     try:
         if snooze_minutes <= 0 or window_minutes <= 0:
             logger.warning("Invalid snooze durations (snooze=%s, window=%s)", snooze_minutes, window_minutes)
@@ -426,13 +440,14 @@ def _monitor_snooze(epoch: int) -> None:
     logger.info("💤 Snooze monitor thread started (epoch=%d)", epoch)
     pause_streak = 0
     seen_playing = False
-    # Power-off detection: the previous armed verdict, and whether the current
-    # silence streak started with a 204 directly after an audible "playing".
-    last_verdict: Optional[str] = None
+    # Any read of our alarm actually playing, even at the 0% fade preset.
+    seen_active = False
+    # Power-off detection: how the previous armed read played, whether a 204 now would
+    # directly follow active playback (at most one paused read at unchanged
+    # volume in between: a radio caught while switching off), the 204s counted.
+    last_read: Optional[str] = None  # "playing", "preset" or None
+    power_off_candidate = False
     power_off_streak = 0
-    # The previous read was a pause at audible volume directly after "playing":
-    # possibly a radio caught while switching off.
-    maybe_switching_off = False
     # Consecutive "never heard" reads (204, or a real pause with is_playing
     # False) before the alarm was ever confirmed playing.
     unheard_streak = 0
@@ -478,9 +493,9 @@ def _monitor_snooze(epoch: int) -> None:
             if state == "snoozing":
                 # A read from before the snooze must not count as the "playing"
                 # that precedes a power-off once the alarm is re-armed.
-                last_verdict = None
+                last_read = None
                 power_off_streak = 0
-                maybe_switching_off = False
+                power_off_candidate = False
                 unheard_streak = 0
                 resume_at = status.get("resume_at") or 0
                 _pb_device = (playback or {}).get("device") or {}
@@ -543,20 +558,38 @@ def _monitor_snooze(epoch: int) -> None:
                 "pause_streak": pause_streak,
                 "power_off_streak": power_off_streak,
             })
-            previous_verdict, last_verdict = last_verdict, verdict
-            was_switching_off = maybe_switching_off
-            maybe_switching_off = (
-                verdict == "paused"
-                and previous_verdict == "playing"
-                and not bool((playback or {}).get("is_playing"))
-                and (_device.get("volume_percent") or 0) > MUTE_THRESHOLD
+            past_startup = (
+                alarm_started_at <= 0
+                or (now - alarm_started_at) >= STARTUP_SETTLE_SECONDS
             )
+            is_playing = bool((playback or {}).get("is_playing"))
+            # "paused" with is_playing True is our alarm at volume 0: the fade
+            # preset during startup, a press on the snooze button otherwise.
+            at_fade_preset = (
+                verdict == "paused" and is_playing and not seen_playing and not past_startup
+            )
+            if verdict == "playing" or (verdict == "paused" and is_playing):
+                seen_active = True
+            previous_read = last_read
+            last_read = "playing" if verdict == "playing" else "preset" if at_fade_preset else None
+            if last_read:
+                power_off_candidate = True
+            elif verdict != "gone":
+                power_off_candidate = verdict == "paused" and not is_playing and (
+                    previous_read == "preset"
+                    or (
+                        previous_read == "playing"
+                        and (_device.get("volume_percent") or 0) > MUTE_THRESHOLD
+                    )
+                )
             # "Never heard": no player at all, or a paused player (is_playing
-            # False) — not a mute, which keeps is_playing True at volume 0 and
-            # is what the hardware snooze button does.
-            unheard_read = not seen_playing and (
+            # False). A radio that played at the fade preset and was then turned
+            # up by the fade-in was heard: when it disappears it was switched
+            # off and must not be restarted at full volume.
+            heard = seen_playing or (seen_active and _fade_was_audible)
+            unheard_read = not heard and (
                 verdict == "gone"
-                or (verdict == "paused" and not bool((playback or {}).get("is_playing")))
+                or (verdict == "paused" and not is_playing)
             )
             if not unheard_read:
                 unheard_streak = 0
@@ -585,15 +618,13 @@ def _monitor_snooze(epoch: int) -> None:
                     unheard_streak = 0
                     if _restart_unheard_alarm(status, verdict):
                         continue  # resume right away in the snoozing branch
+            elif verdict == "gone" and power_off_candidate and not past_startup:
+                # Stale read or switched off: wait. Snoozing here would send a
+                # pause command, which wakes a switched-off radio.
+                pause_streak = 0
+                power_off_streak = 0
             else:  # "paused" (pause or mute) or "gone" (204)
-                past_startup = (
-                    alarm_started_at <= 0
-                    or (now - alarm_started_at) >= STARTUP_SETTLE_SECONDS
-                )
-                if verdict == "gone" and (
-                    power_off_streak > 0
-                    or ((previous_verdict == "playing" or was_switching_off) and past_startup)
-                ):
+                if verdict == "gone" and power_off_candidate:
                     power_off_streak += 1
                 else:
                     # A mute, or a pause that lasts, means a snooze press, not a power-off.
@@ -725,6 +756,16 @@ def _confirm_resume_playing(
     return False
 
 
+def _session_replaced_or_stopped(status: Dict[str, Any]) -> Optional[str]:
+    """"stopped" / "replaced" if ``status`` is no longer the live session, else None."""
+    current = _get_status_snapshot(force_refresh=True)
+    if not current.get("active"):
+        return "stopped"
+    if current.get("alarm_started_at") != status.get("alarm_started_at"):
+        return "replaced"
+    return None
+
+
 def _do_resume(token: str, status: Dict[str, Any]) -> bool:
     """Resume alarm playback at full alarm volume (no fade-in).
 
@@ -753,7 +794,11 @@ def _do_resume(token: str, status: Dict[str, Any]) -> bool:
     started = False
     confirmed = False
     attempts = 0
+    ended: Optional[str] = None
     while attempts < RESUME_PLAY_ATTEMPTS and not confirmed:
+        ended = _session_replaced_or_stopped(status)
+        if ended:
+            break
         attempts += 1
         try:
             set_volume(token, volume, device_id)  # override the mute before play
@@ -771,9 +816,16 @@ def _do_resume(token: str, status: Dict[str, Any]) -> bool:
         confirmed = _confirm_resume_playing(token, device_id, device_name, playlist_uri)
 
     # The user may have stopped the session while we were resuming: don't
-    # resurrect it with the write below.
-    current = _get_status_snapshot(force_refresh=True)
-    if not current.get("active"):
+    # resurrect it with the write below, and take back a play already sent.
+    # A newer alarm session owns the speaker now, so leave that one alone.
+    ended = ended or _session_replaced_or_stopped(status)
+    if ended:
+        if ended == "stopped" and attempts:
+            try:
+                stop_playback(token, device_id)
+            except Exception as exc:
+                logger.warning("💤 Snooze dismissed during resume, but pausing failed: %s", exc)
+        log_snooze_probe("resume_cancelled", {"reason": ended, "attempts": attempts})
         return False
 
     new_status = dict(status)

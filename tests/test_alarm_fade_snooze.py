@@ -129,6 +129,26 @@ def test_fade_survives_single_late_preset_echo(fade_env):
     assert fade_env["volumes"] == ALL_STEPS
 
 
+def test_fade_survives_two_late_preset_echoes(fade_env):
+    # Two 0% reads without any audible read so far are not enough for a snooze.
+    fade_env["reads"] = [_playing(0), _playing(0), _playing(0), _playing(5)]
+    assert _run(fade_env) is False
+    assert fade_env["volumes"] == ALL_STEPS
+
+
+def test_fade_sends_nothing_to_a_switched_off_radio(fade_env):
+    # 204 after the alarm was seen playing: a volume command would wake it.
+    fade_env["reads"] = [_playing(0), None]
+    assert _run(fade_env) is False
+    assert fade_env["volumes"] == [5]
+
+
+def test_fade_continues_after_a_short_204(fade_env):
+    fade_env["reads"] = [_playing(0), None, None, _playing(5)]
+    assert _run(fade_env) is False
+    assert fade_env["volumes"] == ALL_STEPS
+
+
 def test_fade_ignores_zero_volume_while_steps_are_refused(fade_env, monkeypatch):
     # No step was accepted, so 0% is still the preset and nobody muted.
     refused: List[int] = []
@@ -194,3 +214,17 @@ def test_fade_refused_step_is_probed(fade_env, monkeypatch):
     _run(fade_env)
     refused = [extra for state, extra in events if state == "execute_fade_step_refused"]
     assert [r["volume"] for r in refused] == ALL_STEPS
+
+
+@pytest.mark.parametrize("read, accepted, expected", [
+    (_playing(0), True, True),
+    (_playing(0), False, False),  # speaker refused every step
+    (None, True, False),          # speaker never seen playing
+])
+def test_fade_reports_first_audible_step(fade_env, monkeypatch, read, accepted, expected):
+    marks: List[bool] = []
+    monkeypatch.setattr(alarm, "mark_alarm_audible", lambda: marks.append(True))
+    monkeypatch.setattr(alarm, "set_volume", lambda token, volume, device_id: accepted)
+    fade_env["reads"] = [read]
+    _run(fade_env)
+    assert bool(marks) is expected

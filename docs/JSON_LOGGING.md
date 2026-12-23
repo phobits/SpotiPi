@@ -82,6 +82,10 @@ monitor as `"kind": "snooze_probe"` events (`snooze_state`: `session_started`, `
 Since v1.12.15 `armed_poll` reports `verdict: "gone"` for a 204 (no active player) instead of
 `"paused"`, plus `power_off_streak`. Two `gone` reads directly after an audible `playing` read
 (speaker switched off; one paused read at unchanged volume may come in between) end the session with `session_stopped` `reason: "power_off"`.
+Since v1.13.2 this also covers the first 45 s of an alarm, `resume_cancelled` (`reason`: `stopped` or
+`replaced`) marks a resume overtaken by a dismiss or a newer alarm, `execute_fade_device_gone` a fade-in
+stopped because the speaker disappeared, and `single_alarm_missed_disabled` a one-time alarm switched off
+after all retries failed.
 Since v1.12.17 a failed alarm start logs `execute_start_failed` (no `execute_playback_started`, no
 snooze session) and the scheduler retries via catch-up for up to 10 minutes, every ~30 s once past
 the trigger window. The `device_discovery_result` of the execute phase carries `source`: `live`

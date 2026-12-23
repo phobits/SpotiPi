@@ -23,8 +23,8 @@ from ..utils.logger import setup_logger
 from ..utils.thread_safety import config_transaction
 from ..utils.timezone import get_local_timezone
 from .alarm_logging import AlarmProbeContext, log_alarm_probe
-from .snooze import (MUTE_THRESHOLD, _device_matches, start_snooze_session,
-                     trigger_snooze)
+from .snooze import (MUTE_THRESHOLD, _device_matches, mark_alarm_audible,
+                     start_snooze_session, trigger_snooze)
 
 # Get logger for alarm module
 logger = setup_logger(__name__)
@@ -37,6 +37,13 @@ LOCAL_TZ = get_local_timezone()
 FADE_STEP_SECONDS = 5
 FADE_SILENCE_CONFIRM_SECONDS = 3
 FADE_SILENCE_CONFIRM_READS = 2
+# While no read has shown an audible volume yet, 0% may also be a late report of
+# the fade preset: one more read before the press is believed.
+FADE_SILENCE_CONFIRM_READS_UNHEARD = 3
+# No active player (204) after the alarm was seen playing: the radio is probably
+# being switched off, and a volume command would wake it again. Hold the ramp
+# for this many reads, then leave the decision to the snooze monitor.
+FADE_GONE_MAX_READS = 10
 
 def log(message: str) -> None:
     """Log message using centralized logger.
@@ -134,10 +141,12 @@ def _run_fade_in(
 
     seen_playing = False
     heard_audible = False
+    read_audible = False
     silence_streak = 0
+    gone_streak = 0
     idx = 0
     while idx < len(volumes):
-        if silence_streak:
+        if silence_streak or gone_streak:
             time.sleep(FADE_SILENCE_CONFIRM_SECONDS)
         else:
             time.sleep(1 if idx == 0 else FADE_STEP_SECONDS)
@@ -162,9 +171,26 @@ def _run_fade_in(
                 },
                 force=True,
             )
+            if info.get("empty") and seen_playing:
+                silence_streak = 0
+                gone_streak += 1
+                if gone_streak >= FADE_GONE_MAX_READS:
+                    log("🔌 Alarm device gone during fade-in - stopping the ramp")
+                    log_alarm_probe(probe, "execute_fade_device_gone", force=True)
+                    return False
+                continue
+            gone_streak = 0
+            if info.get("device_match") and (info.get("volume") or 0) > MUTE_THRESHOLD:
+                read_audible = True
             if verdict == "silenced":
                 silence_streak += 1
-                if silence_streak >= FADE_SILENCE_CONFIRM_READS:
+                paused = not info.get("is_playing")
+                needed = (
+                    FADE_SILENCE_CONFIRM_READS
+                    if read_audible or paused
+                    else FADE_SILENCE_CONFIRM_READS_UNHEARD
+                )
+                if silence_streak >= needed:
                     log("💤 Alarm silenced during fade-in - handing over to snooze")
                     return True
                 continue  # hold this step and re-read shortly to confirm
@@ -181,9 +207,11 @@ def _run_fade_in(
             # From here on a 0% read is a mute, not the preset echo. Waiting for
             # an audible *read* instead missed a press right after the first
             # step: every further step un-muted the speaker (2026-12-23). A
-            # single late read is still absorbed by the confirming second one.
+            # late read is absorbed by the confirming ones.
             if v > MUTE_THRESHOLD:
                 heard_audible = True
+                if seen_playing:
+                    mark_alarm_audible()
         else:
             log(f"⚠️ Volume set attempt to {v}% - Spotify API refused value")
             log_alarm_probe(

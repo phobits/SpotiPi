@@ -1,4 +1,4 @@
-# SpotiPi (v1.13.1)
+# SpotiPi (v1.13.2)
 
 Smart Spotify alarm clock and sleep timer for Raspberry Pi.
 

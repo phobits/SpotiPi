@@ -346,3 +346,61 @@ def test_unexecuted_alarm_stays_pending_until_catchup_grace(seconds_late, expect
     sched._state = {"scheduled_utc": scheduled_utc.isoformat(), "alarm_time": "07:00"}
     sched._last_alarm_time = "07:00"
     assert (sched._pending_state_alarm() is not None) is expect_pending
+
+
+def _expire(monkeypatch, config, next_alarm_is_retry=False, before=None):
+    """Run the expiry of a missed 06:00 alarm against an in-memory config."""
+    from contextlib import contextmanager
+
+    from src.core import alarm_scheduler
+
+    class _Transaction:
+        def load(self):
+            return dict(config)
+
+        def save(self, new):
+            config.clear()
+            config.update(new)
+
+    @contextmanager
+    def fake_transaction():
+        yield _Transaction()
+
+    monkeypatch.setattr(alarm_scheduler, "config_transaction", fake_transaction)
+    monkeypatch.setattr(alarm_scheduler, "log_alarm_probe", lambda *a, **k: None)
+    monkeypatch.setattr(alarm_scheduler.AlarmScheduler, "_load_persisted_state", lambda self: {})
+    sched = alarm_scheduler.AlarmScheduler()
+    missed = datetime.datetime(2026, 1, 2, 6, 0, tzinfo=TZ)
+    sched._missed_alarm = (missed, "06:00")
+    if before:
+        before(sched)
+    return sched._expire_missed_single_alarm(
+        missed if next_alarm_is_retry else missed + datetime.timedelta(days=1)
+    )
+
+
+def test_missed_single_alarm_is_disabled_after_catchup(monkeypatch):
+    config = {"enabled": True, "time": "06:00", "weekdays": None}
+    assert _expire(monkeypatch, config) is True
+    assert config["enabled"] is False
+
+
+def test_missed_single_alarm_stays_enabled_while_retrying(monkeypatch):
+    config = {"enabled": True, "time": "06:00", "weekdays": None}
+    assert _expire(monkeypatch, config, next_alarm_is_retry=True) is False
+    assert config["enabled"] is True
+
+
+@pytest.mark.parametrize("change", [{"weekdays": [0, 1]}, {"time": "07:00"}])
+def test_missed_alarm_keeps_recurring_and_changed_alarms(monkeypatch, change):
+    config = {"enabled": True, "time": "06:00", "weekdays": None, **change}
+    assert _expire(monkeypatch, config) is False
+    assert config["enabled"] is True
+
+
+def test_missed_alarm_switched_off_and_on_again_is_a_new_alarm(monkeypatch):
+    config = {"enabled": True, "time": "06:00", "weekdays": None}
+    assert _expire(
+        monkeypatch, config, before=lambda sched: sched._on_config_changed({**config, "enabled": False})
+    ) is False
+    assert config["enabled"] is True

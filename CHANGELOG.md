@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.13.2] - 2026-12-23
+
+### 🐛 Fixed
+- **Switching the radio off in the first seconds of an alarm ends it.** While the fade-in was still near 0% the alarm counted as "never heard" and was restarted at full volume about a minute later. The fade-in also stops sending volume commands to a speaker that is gone, because they wake it.
+- **"Dismiss" works while the alarm is just resuming from a snooze.** The resume kept sending play commands. It now stops, and pauses the speaker if a play was already sent. A resume can no longer overwrite the session of a newer alarm.
+- **A one-time alarm that could not start no longer rings a day later.** It is switched off once the 10 minutes of retries are over (probe `single_alarm_missed_disabled`).
+- **Fewer accidental snoozes at the start.** Until a read has shown an audible volume, a mute needs three reads instead of two.
+
 ## [1.13.1] - 2026-12-23
 
 ### 🐛 Fixed

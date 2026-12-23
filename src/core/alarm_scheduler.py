@@ -17,12 +17,13 @@ import socket
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from ..api.spotify import ensure_token_valid, get_access_token, get_device_id
 from ..config import load_config
 from ..constants import ALARM_TRIGGER_WINDOW_MINUTES
-from ..utils.thread_safety import get_thread_safe_config_manager
+from ..utils.thread_safety import (config_transaction,
+                                   get_thread_safe_config_manager)
 from ..utils.timezone import get_local_timezone
 from .alarm import execute_alarm
 from .alarm_logging import (AlarmProbeContext, check_network_ready,
@@ -58,6 +59,8 @@ class AlarmScheduler:
         self._last_config_snapshot: Optional[Dict[str, Any]] = None
         self._last_alarm_time: Optional[str] = None
         self._current_context: Optional[AlarmProbeContext] = None
+        # Alarm (time, "HH:MM") whose last execution window ended without success
+        self._missed_alarm: Optional[Tuple[_dt.datetime, str]] = None
         self._state: Dict[str, Any] = self._load_persisted_state()
         # Performance: Cache config in-memory to avoid repeated disk I/O + Pydantic validation
         self._cached_config: Optional[Dict[str, Any]] = None
@@ -98,8 +101,46 @@ class AlarmScheduler:
                 "last_known_devices": copy.deepcopy(new_config.get("last_known_devices", {}))
             }
             self._config_version += 1
+            if not new_config.get("enabled"):
+                # Switched off by hand: switching it on again is a new alarm.
+                self._missed_alarm = None
             _logger.debug(f"Config cache updated (version {self._config_version})")
         self.wake()
+
+    def _expire_missed_single_alarm(self, next_alarm: Optional[_dt.datetime]) -> bool:
+        """Disable a one-time alarm whose attempts all failed once catch-up is over.
+
+        ``execute_alarm`` disables a one-time alarm only after it rang. Without
+        this, a failed one would silently ring a day later. Returns True when the
+        alarm was disabled.
+        """
+        missed = self._missed_alarm
+        if missed is None or next_alarm == missed[0]:
+            return False  # nothing missed, or still retrying within the grace period
+        self._missed_alarm = None
+        scheduled, alarm_time = missed
+        try:
+            with config_transaction() as transaction:
+                config = transaction.load()
+                if not config.get("enabled") or config.get("weekdays") or config.get("time") != alarm_time:
+                    return False
+                config["enabled"] = False
+                transaction.save(config)
+        except Exception as exc:
+            _logger.error("Could not disable the missed one-time alarm: %s", exc)
+            return False
+        _logger.warning("One-time alarm %s could not be started - disabled.", scheduled.isoformat())
+        log_alarm_probe(
+            AlarmProbeContext(
+                scheduled_at=scheduled,
+                timezone=LOCAL_TZ,
+                alarm_time=alarm_time,
+                config_snapshot=self._last_config_snapshot or {},
+            ),
+            "single_alarm_missed_disabled",
+            force=True,
+        )
+        return True
 
     def _compute_next_alarm(self) -> Optional[_dt.datetime]:
         # Performance: Use cached config to avoid repeated disk I/O + Pydantic validation
@@ -329,6 +370,8 @@ class AlarmScheduler:
         while not self._stop_event.is_set():
             self._wake_event.clear()
             next_alarm = self._compute_next_alarm()
+            if self._expire_missed_single_alarm(next_alarm):
+                next_alarm = None
             self._last_computed = next_alarm
             context: Optional[AlarmProbeContext] = None
             if next_alarm:
@@ -562,6 +605,7 @@ class AlarmScheduler:
                     extra={"executed": executed, "window_deadline": window_deadline},
                     force=True,
                 )
+            self._missed_alarm = None if executed else (next_alarm, self._last_alarm_time or "")
             # After attempt, loop to recompute next alarm
 
 # Singleton pattern

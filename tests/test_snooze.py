@@ -460,6 +460,48 @@ def test_do_resume_does_not_resurrect_stopped_session(temp_status, monkeypatch):
     assert snooze.get_snooze_status() == {"active": False}
 
 
+def _resume_with_interruption(monkeypatch, interrupt):
+    """Run _do_resume; ``interrupt`` fires during the first, unconfirmed /play."""
+    calls = []
+    monkeypatch.setattr(snooze.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(snooze, "set_volume", lambda *a, **k: True)
+    monkeypatch.setattr(snooze, "stop_playback", lambda *a, **k: calls.append("pause") or True)
+
+    def play(*a, **k):
+        calls.append("play")
+        interrupt()
+        return True
+
+    monkeypatch.setattr(snooze, "start_playback", play)
+    _scripted_reads(monkeypatch, [STALE_PAUSED])
+    status = _snoozing_due(alarm_started_at=1000.0)
+    snooze._write_status(status)
+    assert snooze._do_resume("tok", status) is False
+    return calls
+
+
+def test_do_resume_dismissed_midway_stops_the_music(temp_status, monkeypatch):
+    calls = _resume_with_interruption(monkeypatch, lambda: snooze.stop_snooze_session("user"))
+    assert calls == ["play", "pause"]
+    assert snooze.get_snooze_status() == {"active": False}
+
+
+def test_do_resume_leaves_a_newer_session_alone(temp_status, monkeypatch):
+    newer = _armed_initial(alarm_started_at=2000.0, device_id="dev2")
+    calls = _resume_with_interruption(monkeypatch, lambda: snooze._write_status(newer))
+    assert calls == ["play"]  # no pause: the new alarm owns the speaker
+    assert snooze._get_status_snapshot(force_refresh=True) == newer
+
+
+def test_do_resume_already_dismissed_sends_nothing(temp_status, monkeypatch):
+    calls = []
+    for name in ("set_volume", "start_playback", "stop_playback"):
+        monkeypatch.setattr(snooze, name, lambda *a, _n=name, **k: calls.append(_n))
+    snooze._write_status({"active": False})
+    assert snooze._do_resume("tok", _snoozing_due()) is False
+    assert calls == []
+
+
 def test_maybe_resume_monitor(temp_status, monkeypatch):
     spawned = {"count": 0}
     monkeypatch.setattr(snooze, "_spawn_monitor", lambda: spawned.__setitem__("count", spawned["count"] + 1))
@@ -717,13 +759,6 @@ def test_monitor_power_off_caught_halfway_dismisses(temp_status, monkeypatch, sn
     assert calls == []
 
 
-def test_monitor_pause_then_204_inside_startup_window_snoozes(temp_status, monkeypatch, snooze_probes):
-    initial = _armed_initial(alarm_started_at=time.time())
-    writes = _drive_monitor(monkeypatch, temp_status, initial, [PLAYING, PAUSED, None])
-    assert len([w for w in writes if w.get("state") == "snoozing"]) == 1
-    assert "power_off" not in _stop_reasons(snooze_probes)
-
-
 def test_monitor_single_204_between_playing_reads_is_ignored(temp_status, monkeypatch, snooze_probes):
     writes = _drive_monitor(monkeypatch, temp_status, _armed_initial(), [PLAYING, None, PLAYING, None, PLAYING])
     assert not any(w.get("state") == "snoozing" for w in writes)
@@ -819,11 +854,61 @@ def test_monitor_unconfirmed_restart_counts_no_snooze_once_playing(temp_status, 
     assert retry.get("snooze_count", 0) == 0
 
 
-def test_monitor_power_off_inside_startup_window_snoozes(temp_status, monkeypatch, snooze_probes):
-    # Stale 204 reads are known right after the alarm starts: there a
-    # playing -> 204 streak stays a snooze (the safe fallback).
-    initial = _armed_initial(alarm_started_at=time.time())
-    writes = _drive_monitor(monkeypatch, temp_status, initial, [PLAYING, None, None])
+def _drive_with_clock(monkeypatch, temp_status, script, calls):
+    """Drive a session started just now; every read takes ARMED_INTERVAL seconds."""
+    start = time.time()
+    clock = {"now": start}
+    monkeypatch.setattr(snooze.time, "time", lambda: clock["now"])
+
+    class _Ticking(list):
+        def __getitem__(self, i):
+            clock["now"] = start + (i + 1) * 15
+            return list.__getitem__(self, i)
+
+    return _drive_monitor(
+        monkeypatch, temp_status, _armed_initial(alarm_started_at=start), _Ticking(script), calls,
+    )
+
+
+@pytest.mark.parametrize("reads", [
+    [MUTED],
+    [PLAYING],
+    [MUTED, PAUSED_AT_ZERO],
+    [MUTED, PAUSED],
+    [PLAYING, PAUSED],
+], ids=["preset", "audible", "preset-halfway", "preset-halfway-louder", "audible-halfway"])
+def test_monitor_power_off_during_startup_dismisses(temp_status, monkeypatch, snooze_probes, reads):
+    # Switched off seconds after the start: neither restarted at full volume
+    # ("never heard") nor snoozed (the pause command wakes the radio).
+    monkeypatch.setattr(snooze, "_fade_was_audible", True)
+    calls = []
+    writes = _drive_with_clock(monkeypatch, temp_status, reads + [None] * 6, calls)
+    assert _stop_reasons(snooze_probes) == ["power_off"]
+    assert not any(w.get("state") == "snoozing" for w in writes)
+    assert calls == []
+
+
+def test_monitor_speaker_lost_before_first_audible_step_restarts(temp_status, monkeypatch, snooze_probes):
+    # Playing at the 0% preset, then gone before the fade-in raised the volume:
+    # nobody heard the alarm, so it is restarted instead of dismissed.
+    monkeypatch.setattr(snooze, "_fade_was_audible", False)
+    calls = []
+    _drive_with_clock(monkeypatch, temp_status, [MUTED] + [None] * 5 + [PLAYING] * 3, calls)
+    assert "unheard_restart" in [state for state, _ in snooze_probes]
+    assert "power_off" not in _stop_reasons(snooze_probes)
+    assert "start_playback" in calls
+
+
+def test_monitor_stale_204_during_startup_keeps_alarm(temp_status, monkeypatch, snooze_probes):
+    calls = []
+    writes = _drive_with_clock(monkeypatch, temp_status, [MUTED, None, None, PLAYING, PLAYING], calls)
+    assert _stop_reasons(snooze_probes) == ["user"]  # only the test driver's stop
+    assert not any(w.get("state") == "snoozing" for w in writes)
+    assert calls == []
+
+
+def test_monitor_mute_during_startup_still_snoozes(temp_status, monkeypatch, snooze_probes):
+    writes = _drive_with_clock(monkeypatch, temp_status, [PLAYING, MUTED, None], [])
     assert len([w for w in writes if w.get("state") == "snoozing"]) == 1
     assert "power_off" not in _stop_reasons(snooze_probes)
 
